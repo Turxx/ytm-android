@@ -1,7 +1,9 @@
 package com.ytmrs.android.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -28,9 +33,11 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ytmrs.android.HomeRegions
 import com.ytmrs.android.jam.JamManager
+import com.ytmrs.android.playback.AutoplayPrefs
+import com.ytmrs.android.playback.PlaybackManager
 import com.ytmrs.android.lyrics.LockLyricsActivity
 import com.ytmrs.android.lyrics.LyricsBackdrop
 import com.ytmrs.android.lyrics.LyricsCoordinator
@@ -70,6 +79,11 @@ fun SettingsScreen(homeVm: HomeViewModel) {
     val translating by LyricsCoordinator.translating.collectAsState()
     val jam by JamManager.state.collectAsState()
     var showJam by remember { mutableStateOf(false) }
+    var showBatteryHelp by remember { mutableStateOf(false) }
+    var showOemTips by remember { mutableStateOf(false) }
+    val playback = remember { PlaybackManager.get(context) }
+    val playbackState = playback.state
+    var autoplayWindow by remember { mutableIntStateOf(AutoplayPrefs.window(context)) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -133,10 +147,9 @@ fun SettingsScreen(homeVm: HomeViewModel) {
                     subtitle = "Lyrics follow the song on the lock screen. Needs the overlay permission.",
                     checked = autoLock,
                     onChange = { on ->
-                        if (on) {
-                            if (Settings.canDrawOverlays(context)) {
-                                LyricsCoordinator.setAutoLock(context, true)
-                            } else {
+                        LyricsCoordinator.setAutoLock(context, on)
+                        if (on && !Settings.canDrawOverlays(context)) {
+                            runCatching {
                                 context.startActivity(
                                     Intent(
                                         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -144,8 +157,6 @@ fun SettingsScreen(homeVm: HomeViewModel) {
                                     )
                                 )
                             }
-                        } else {
-                            LyricsCoordinator.setAutoLock(context, false)
                         }
                     }
                 )
@@ -327,6 +338,63 @@ fun SettingsScreen(homeVm: HomeViewModel) {
             }
         }
 
+        // Background playback.
+        item {
+            SettingsSection("PLAYBACK") {
+                Text(
+                    text = "Android may stop music to save battery. Turn off battery limits so playback keeps going when the screen is off or the app is closed.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { showBatteryHelp = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Allow background playback")
+                }
+                Spacer(Modifier.height(6.dp))
+                TextButton(
+                    onClick = { showOemTips = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Battery tips for your phone")
+                }
+            }
+        }
+
+        // Autoplay.
+        item {
+            SettingsSection("AUTOPLAY") {
+                SwitchRow(
+                    title = "Autoplay similar songs",
+                    subtitle = "Adds similar songs to the queue when it nears the end.",
+                    checked = playbackState.autoplay,
+                    onChange = { playback.toggleAutoplay() }
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Do not repeat songs from the last",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (count in listOf(10, 25, 50, 100)) {
+                        FilterChip(
+                            selected = autoplayWindow == count,
+                            onClick = {
+                                autoplayWindow = count
+                                AutoplayPrefs.setWindow(context, count)
+                            },
+                            label = { Text("$count songs", fontSize = 12.sp) }
+                        )
+                    }
+                }
+            }
+        }
+
         // Listen Together.
         item {
             SettingsSection("LISTEN TOGETHER") {
@@ -352,6 +420,96 @@ fun SettingsScreen(homeVm: HomeViewModel) {
 
     if (showJam) {
         ListenTogetherDialog(onDismiss = { showJam = false })
+    }
+
+    if (showBatteryHelp) {
+        AlertDialog(
+            onDismissRequest = { showBatteryHelp = false },
+            title = { Text("Keep music playing") },
+            text = {
+                Text("Allow this app to run without battery limits. Then music keeps playing when the screen is off or the app is closed.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showBatteryHelp = false
+                    requestIgnoreBattery(context)
+                }) { Text("Open settings") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatteryHelp = false }) { Text("Not now") }
+            }
+        )
+    }
+
+    if (showOemTips) {
+        val tips = listOf(
+            "Xiaomi, Redmi, POCO" to "Settings > Apps > Manage apps > ytm-android > Battery saver > No restrictions. Turn on Autostart too.",
+            "Oppo, Realme, OnePlus" to "Settings > Battery > Background power consumption > ytm-android > Allow background activity. Allow Auto launch too.",
+            "Vivo, iQOO" to "Settings > Battery > Background power management > ytm-android > Allow. Allow Autostart too.",
+            "Samsung" to "Settings > Battery > Background usage limits > Never sleeping apps > Add ytm-android. Turn off Put unused apps to sleep.",
+            "Other phones" to "Settings > Apps > ytm-android > Battery > Unrestricted."
+        )
+        AlertDialog(
+            onDismissRequest = { showOemTips = false },
+            title = { Text("Battery tips") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = "Each phone maker has its own battery settings. If music still stops, check the steps for your phone.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                    for ((maker, step) in tips) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = maker,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = step,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showOemTips = false
+                    openAppSettings(context)
+                }) { Text("Open app settings") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOemTips = false }) { Text("Close") }
+            }
+        )
+    }
+}
+
+private fun requestIgnoreBattery(context: Context) {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    if (pm?.isIgnoringBatteryOptimizations(context.packageName) == true) {
+        openAppSettings(context)
+        return
+    }
+    val direct = Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.parse("package:${context.packageName}")
+    )
+    val opened = runCatching { context.startActivity(direct) }.isSuccess
+    if (!opened) openAppSettings(context)
+}
+
+private fun openAppSettings(context: Context) {
+    val details = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:${context.packageName}")
+    )
+    if (runCatching { context.startActivity(details) }.isFailure) {
+        runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
     }
 }
 

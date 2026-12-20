@@ -28,11 +28,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -62,6 +65,45 @@ fun formatCount(count: ULong?): String? {
 
 fun formatExact(count: ULong?): String? =
     count?.let { "%,d".format(it.toLong()) }
+
+/** Total time for a list of songs, for example "4h 25m". */
+fun formatTotalDuration(seconds: Long): String {
+    val total = seconds.coerceAtLeast(0)
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    return if (h > 0) "${h}h ${m}m" else "${m}m"
+}
+
+/** Round avatar with the first letter on a color picked from the name. */
+@Composable
+fun InitialAvatar(
+    name: String,
+    modifier: Modifier = Modifier,
+    textSize: TextUnit = 22.sp
+) {
+    val palette = listOf(
+        Color(0xFF5B3A8E),
+        Color(0xFF2E6F8E),
+        Color(0xFF8E4B3A),
+        Color(0xFF3A7D5C),
+        Color(0xFF8E3A6A),
+        Color(0xFF4B5B8E)
+    )
+    val base = palette[(name.hashCode() and 0x7fffffff) % palette.size]
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Brush.linearGradient(listOf(base, base.copy(alpha = 0.55f)))),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = name.trim().take(1).uppercase().ifBlank { "?" },
+            color = Color.White,
+            fontSize = textSize,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
 
 /** Smallest thumbnail whose square crop is at least [minPx] wide. */
 fun thumbUrl(thumbs: List<Thumb>, minPx: Int = 240): String? {

@@ -229,6 +229,7 @@ fun AppRoot() {
                     is Screen.Library -> LibraryScreen(
                         accountVm = accountVm,
                         libraryVm = libraryVm,
+                        playback = playback,
                         onSignIn = onSignIn,
                         onOpen = openTarget,
                         onPlay = onPlay
@@ -250,7 +251,15 @@ fun AppRoot() {
             }
         }
         if (nowPlaying && playbackState.current != null) {
-            NowPlayingScreen(playback, accountVm, onCollapse = { nowPlaying = false })
+            NowPlayingScreen(
+                playback = playback,
+                accountVm = accountVm,
+                onCollapse = { nowPlaying = false },
+                onOpenArtist = { artistId ->
+                    nowPlaying = false
+                    backStack.add(Screen.Artist(artistId))
+                }
+            )
         }
     }
 }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
@@ -70,6 +73,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -96,6 +101,64 @@ fun formatMs(ms: Long): String {
 
 private fun trackArtists(track: Track): String =
     track.artists.joinToString(", ") { it.name }
+
+/** Artist names on Now Playing. Each name with an id opens that artist page. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ArtistLinks(track: Track, onOpenArtist: (String) -> Unit) {
+    if (track.artists.isEmpty()) {
+        val names = trackArtists(track)
+        if (names.isNotBlank()) {
+            Text(
+                text = names,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        return
+    }
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        track.artists.forEachIndexed { index, artist ->
+            val id = artist.id
+            if (!id.isNullOrBlank()) {
+                Text(
+                    text = artist.name,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClickLabel = "Open artist ${artist.name}") { onOpenArtist(id) }
+                        .semantics { contentDescription = "Open artist ${artist.name}" }
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else {
+                Text(
+                    text = artist.name,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (index < track.artists.lastIndex) {
+                Text(
+                    text = "·",
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 15.sp
+                )
+            }
+        }
+    }
+}
 
 /** A compact bar above the bottom navigation, shown while a queue exists. */
 @Composable
@@ -177,7 +240,8 @@ fun MiniPlayer(playback: PlaybackManager, onExpand: () -> Unit) {
 fun NowPlayingScreen(
     playback: PlaybackManager,
     accountVm: AccountViewModel,
-    onCollapse: () -> Unit
+    onCollapse: () -> Unit,
+    onOpenArtist: (String) -> Unit = {}
 ) {
     val state = playback.state
     val track = state.current ?: return
@@ -236,6 +300,14 @@ fun NowPlayingScreen(
                     fontSize = 12.sp,
                     letterSpacing = 1.sp
                 )
+                IconButton(onClick = { playback.toggleAutoplay() }) {
+                    Icon(
+                        imageVector = Icons.Rounded.AllInclusive,
+                        contentDescription = if (state.autoplay) "Autoplay on" else "Autoplay off",
+                        tint = if (state.autoplay) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 IconButton(onClick = { showQueue = true }) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
@@ -280,17 +352,8 @@ fun NowPlayingScreen(
                     )
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            val artists = trackArtists(track)
-            if (artists.isNotBlank()) {
-                Text(
-                    text = artists,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 15.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Spacer(Modifier.height(2.dp))
+            ArtistLinks(track, onOpenArtist)
             if (accountVm.state.signedIn) {
                 var rating by remember(track.id) { mutableStateOf<Rating?>(null) }
                 LaunchedEffect(track.id) {
@@ -677,6 +740,16 @@ private fun QueueSheet(playback: PlaybackManager, onDismiss: () -> Unit) {
         ) {
             itemsIndexed(state.queue) { i, track ->
                 val current = i == state.index
+                if (i == state.autoplayIndex && !current) {
+                    Text(
+                        text = "AUTOPLAY",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

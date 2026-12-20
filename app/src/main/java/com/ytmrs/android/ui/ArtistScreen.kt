@@ -1,5 +1,6 @@
 package com.ytmrs.android.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -24,6 +26,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -222,6 +225,19 @@ private fun ArtistHeader(artist: ArtistPage, onPlay: (List<Track>, Int) -> Unit)
                     .height(170.dp),
                 minPx = 720
             )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                InitialAvatar(
+                    name = artist.name,
+                    modifier = Modifier.size(110.dp),
+                    textSize = 44.sp
+                )
+            }
         }
         Column(Modifier.padding(horizontal = 16.dp)) {
             Spacer(Modifier.height(14.dp))
@@ -237,8 +253,10 @@ private fun ArtistHeader(artist: ArtistPage, onPlay: (List<Track>, Int) -> Unit)
             Spacer(Modifier.height(4.dp))
             val subscribers = formatExact(artist.subscribers)
             val monthly = formatCount(artist.monthlyAudience)
+            val songCount = artist.top.size
+            val totalSeconds = artist.top.sumOf { it.duration?.toLong() ?: 0L }
             val stats = buildList {
-                add("Artist")
+                if (songCount > 0) add("$songCount songs · ${formatTotalDuration(totalSeconds)}")
                 if (monthly != null) add("$monthly monthly audience")
                 if (subscribers != null) add("$subscribers subscribers")
             }.joinToString(" • ")
@@ -259,7 +277,7 @@ private fun ArtistHeader(artist: ArtistPage, onPlay: (List<Track>, Int) -> Unit)
                 )
             }
             Spacer(Modifier.height(14.dp))
-            Box {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = { if (artist.top.isNotEmpty()) onPlay(artist.top, 0) },
                     enabled = artist.top.isNotEmpty(),
@@ -272,6 +290,15 @@ private fun ArtistHeader(artist: ArtistPage, onPlay: (List<Track>, Int) -> Unit)
                     Icon(Icons.Default.PlayArrow, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
                     Text("Play", fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(
+                    onClick = { if (artist.top.isNotEmpty()) onPlay(artist.top.shuffled(), 0) },
+                    enabled = artist.top.isNotEmpty(),
+                    shape = RoundedCornerShape(24.dp)
+                ) {
+                    Icon(Icons.Rounded.Shuffle, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Shuffle", fontWeight = FontWeight.SemiBold)
                 }
             }
             Spacer(Modifier.height(6.dp))

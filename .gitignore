@@ -6,4 +6,7 @@ app/src/main/jniLibs/
 local.properties
 .idea/
 *.iml
+*.jks
+*.keystore
+keystore.properties
 

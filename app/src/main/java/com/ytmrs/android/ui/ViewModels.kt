@@ -385,10 +385,10 @@ class AccountViewModel : ViewModel() {
 }
 
 enum class LibraryTab(val label: String) {
+    SONGS("Songs"),
     PLAYLISTS("Playlists"),
     ALBUMS("Albums"),
     ARTISTS("Artists"),
-    SONGS("Songs"),
     HISTORY("History")
 }
 
@@ -398,7 +398,7 @@ sealed interface LibraryContent {
 }
 
 class LibraryViewModel : ViewModel() {
-    var tab by mutableStateOf(LibraryTab.PLAYLISTS)
+    var tab by mutableStateOf(LibraryTab.SONGS)
         private set
     var state by mutableStateOf<LoadState<LibraryContent>>(LoadState.Loading)
         private set

@@ -22,6 +22,8 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.ytmrs.android.CoreClient
 import com.ytmrs.android.RecentStore
 import com.ytmrs.android.jam.JamManager
+import com.ytmrs.android.local.HistoryStore
+import com.ytmrs.android.local.LocalLibrary
 import com.ytmrs.android.lyrics.LyricsCoordinator
 import com.ytmrs.core.StreamInfo
 import com.ytmrs.core.Track
@@ -48,7 +50,11 @@ data class PlaybackState(
     val positionMs: Long = 0,
     val durationMs: Long = 0,
     val volume: Float = 1f,
-    val error: String? = null
+    val error: String? = null,
+    /** Autoplay adds similar songs near the end of the queue. */
+    val autoplay: Boolean = true,
+    /** First queue index added by autoplay, or -1. */
+    val autoplayIndex: Int = -1
 ) {
     val current: Track? get() = queue.getOrNull(index)
 }
@@ -63,12 +69,14 @@ class PlaybackManager private constructor(app: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val player: ExoPlayer = ExoPlayer.Builder(context)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .build(),
-            true
+            // Keep music playing when a game or a video (reels) takes audio focus.
+            false
         )
         .setHandleAudioBecomingNoisy(true)
         .build()
@@ -89,11 +97,22 @@ class PlaybackManager private constructor(app: Context) {
     private var tickerJob: Job? = null
     /** HLS was already tried for the current song. */
     private var hlsTried = false
+    /** Resume state for the track restored after a process restart. */
+    private var resumeMs = 0L
+    private var resumeTrackId: String? = null
+    private var lastPersistAt = 0L
+    /** Autoplay runs near the end of the queue. */
+    private var autoplay = true
+    private var autoStartIndex = -1
+    private var autoplayJob: Job? = null
+    private var currentPlayId = -1L
     /** A Listen Together seek/pause to apply when the remote song is ready. */
     private var remoteSeekMs: Long? = null
     private var remotePause: Boolean? = null
 
     init {
+        autoplay = AutoplayPrefs.enabled(context)
+        state = state.copy(autoplay = autoplay)
         LyricsCoordinator.attach(context, this)
         JamManager.attach(context, this)
         player.addListener(object : Player.Listener {
@@ -114,12 +133,37 @@ class PlaybackManager private constructor(app: Context) {
                 onError(error)
             }
         })
+        restoreSaved()
+    }
+
+    /** Reload the last queue and playhead after a process restart. */
+    private fun restoreSaved() {
+        val saved = PlaybackStore.load(context) ?: return
+        baseQueue = saved.queue
+        playQueue = saved.queue
+        index = saved.index
+        shuffle = saved.shuffle
+        repeat = runCatching { RepeatMode.valueOf(saved.repeat) }.getOrDefault(RepeatMode.OFF)
+        val track = playQueue.getOrNull(index) ?: return
+        resumeMs = saved.positionMs
+        resumeTrackId = track.id
+        val duration = (track.duration?.toLong() ?: 0L) * 1000
+        state = state.copy(
+            queue = playQueue,
+            index = index,
+            shuffle = shuffle,
+            repeat = repeat,
+            positionMs = saved.positionMs,
+            durationMs = duration
+        )
     }
 
     /** Play [tracks] from [startIndex], replacing the queue. */
     fun play(tracks: List<Track>, startIndex: Int) {
         if (tracks.isEmpty()) return
         val start = startIndex.coerceIn(0, tracks.lastIndex)
+        autoplayJob?.cancel()
+        autoStartIndex = -1
         baseQueue = tracks
         if (shuffle) {
             val current = tracks[start]
@@ -168,6 +212,7 @@ class PlaybackManager private constructor(app: Context) {
 
     fun skipNext() {
         if (JamManager.onGuestCommand("skip")) return
+        markSkipped()
         advance(auto = false)
     }
 
@@ -179,6 +224,7 @@ class PlaybackManager private constructor(app: Context) {
             return
         }
         val prev = index - 1
+        if (prev >= 0) markSkipped()
         when {
             prev >= 0 -> {
                 index = prev
@@ -189,6 +235,17 @@ class PlaybackManager private constructor(app: Context) {
                 resolveAndPlay()
             }
             else -> seekTo(0)
+        }
+    }
+
+    /** Turn autoplay (infinity badge) on or off. */
+    fun toggleAutoplay() {
+        autoplay = !autoplay
+        AutoplayPrefs.setEnabled(context, autoplay)
+        state = state.copy(autoplay = autoplay)
+        if (autoplay) {
+            val track = playQueue.getOrNull(index)
+            if (track != null) maybeAutoplay(track)
         }
     }
 
@@ -222,6 +279,7 @@ class PlaybackManager private constructor(app: Context) {
     fun jumpTo(i: Int) {
         if (JamManager.onGuestCommand("jump", index = i)) return
         if (i !in playQueue.indices) return
+        if (i != index) markSkipped()
         index = i
         resolveAndPlay()
     }
@@ -232,6 +290,10 @@ class PlaybackManager private constructor(app: Context) {
         val track = playQueue[i]
         val removingCurrent = i == index
         playQueue = playQueue.toMutableList().also { it.removeAt(i) }
+        if (autoStartIndex >= 0) {
+            autoStartIndex = if (i < autoStartIndex) autoStartIndex - 1 else if (i == autoStartIndex) -1 else autoStartIndex
+            if (autoStartIndex >= playQueue.size) autoStartIndex = -1
+        }
         val base = baseQueue.toMutableList()
         val atBase = base.indexOfFirst { it.id == track.id }
         if (atBase >= 0) base.removeAt(atBase)
@@ -272,9 +334,12 @@ class PlaybackManager private constructor(app: Context) {
     fun clearQueue() {
         generation++
         resolveJob?.cancel()
+        autoplayJob?.cancel()
+        autoStartIndex = -1
         tickerJob?.cancel()
         player.stop()
         player.clearMediaItems()
+        PlaybackStore.clear(context)
         baseQueue = emptyList()
         playQueue = emptyList()
         index = -1
@@ -286,7 +351,8 @@ class PlaybackManager private constructor(app: Context) {
             loading = false,
             positionMs = 0,
             durationMs = 0,
-            error = null
+            error = null,
+            autoplayIndex = -1
         )
         try {
             context.stopService(Intent(context, PlaybackService::class.java))
@@ -322,6 +388,8 @@ class PlaybackManager private constructor(app: Context) {
     /** Listen Together guest: follow the host's queue and playhead. */
     fun playRemote(tracks: List<Track>, startIndex: Int, positionMs: Long, playing: Boolean) {
         if (tracks.isEmpty()) return
+        autoplayJob?.cancel()
+        autoStartIndex = -1
         baseQueue = tracks
         playQueue = tracks
         index = startIndex.coerceIn(0, tracks.lastIndex)
@@ -365,6 +433,9 @@ class PlaybackManager private constructor(app: Context) {
     private fun resolveAndPlay() {
         val track = playQueue.getOrNull(index) ?: return
         RecentStore.record(context, track)
+        recordPlay(track)
+        // Always have the service: it owns the media session and notification.
+        startService()
         val gen = ++generation
         resolveJob?.cancel()
         hlsTried = false
@@ -383,6 +454,10 @@ class PlaybackManager private constructor(app: Context) {
         )
         resolveJob = scope.launch {
             try {
+                if (LocalLibrary.isLocal(track.id)) {
+                    if (gen == generation) playLocal(track)
+                    return@launch
+                }
                 val stream = CoreClient.io { stream(track.id) }
                 if (gen != generation) return@launch
                 playStream(track, stream)
@@ -407,6 +482,55 @@ class PlaybackManager private constructor(app: Context) {
                 )
             }
         }
+    }
+
+    /** Play a song from the phone (MediaStore or a SAF folder). */
+    private fun playLocal(track: Track) {
+        val uri = LocalLibrary.uriFor(context, track.id)
+        if (uri == null) {
+            state = state.copy(
+                loading = false,
+                buffering = false,
+                playing = false,
+                error = "This file is no longer on the phone"
+            )
+            return
+        }
+        val durationMs = (track.duration?.toLong() ?: 0L) * 1000
+        val item = MediaItem.Builder()
+            .setUri(uri)
+            .setMediaId(track.id)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artists.joinToString(", ") { it.name })
+                    .setArtworkUri(track.thumbs.firstOrNull()?.url?.let(Uri::parse))
+                    .build()
+            )
+            .build()
+        state = state.copy(
+            loading = false,
+            buffering = true,
+            playing = false,
+            durationMs = durationMs,
+            error = null
+        )
+        player.setMediaItem(item)
+        player.prepare()
+        val resumeAt = if (resumeTrackId == track.id) resumeMs else 0L
+        resumeMs = 0L
+        resumeTrackId = null
+        if (resumeAt > 0) player.seekTo(resumeAt)
+        val pause = remotePause
+        remotePause = null
+        if (pause == true) {
+            player.playWhenReady = false
+            player.pause()
+        } else {
+            player.play()
+        }
+        publish()
+        maybeAutoplay(track)
     }
 
     private fun playStream(track: Track, stream: StreamInfo) {
@@ -445,7 +569,11 @@ class PlaybackManager private constructor(app: Context) {
         player.prepare()
         val pendingSeek = remoteSeekMs
         remoteSeekMs = null
+        val resumeAt = if (resumeTrackId == track.id) resumeMs else 0L
+        resumeMs = 0L
+        resumeTrackId = null
         if (pendingSeek != null && pendingSeek > 0) player.seekTo(pendingSeek)
+        else if (resumeAt > 0) player.seekTo(resumeAt)
         val pause = remotePause
         remotePause = null
         if (pause == true) {
@@ -455,6 +583,7 @@ class PlaybackManager private constructor(app: Context) {
             player.play()
         }
         publish()
+        maybeAutoplay(track)
     }
 
     private fun advance(auto: Boolean) {
@@ -481,6 +610,14 @@ class PlaybackManager private constructor(app: Context) {
                 resolveAndPlay()
             }
             else -> {
+                if (autoplay && !JamManager.isGuest()) {
+                    val track = playQueue.getOrNull(index)
+                    state = state.copy(playing = false, buffering = false, loading = false)
+                    if (track != null) {
+                        maybeAutoplay(track, force = true)
+                        return
+                    }
+                }
                 // End of the queue.
                 generation++
                 resolveJob?.cancel()
@@ -497,6 +634,15 @@ class PlaybackManager private constructor(app: Context) {
 
     private fun onError(error: PlaybackException) {
         val track = playQueue.getOrNull(index) ?: return
+        if (LocalLibrary.isLocal(track.id)) {
+            state = state.copy(
+                playing = false,
+                buffering = false,
+                loading = false,
+                error = error.localizedMessage ?: "Could not play this file"
+            )
+            return
+        }
         if (!hlsTried) {
             // The progressive file URL was refused or cut off: try HLS once.
             hlsTried = true
@@ -540,8 +686,72 @@ class PlaybackManager private constructor(app: Context) {
             buffering = player.playbackState == Player.STATE_BUFFERING,
             positionMs = player.currentPosition.coerceAtLeast(0),
             durationMs = duration,
-            volume = player.volume
+            volume = player.volume,
+            autoplay = autoplay,
+            autoplayIndex = autoStartIndex
         )
+        persist()
+    }
+
+    private fun recordPlay(track: Track) {
+        currentPlayId = -1L
+        scope.launch {
+            val id = runCatching { HistoryStore.recordPlay(context, track) }.getOrDefault(-1L)
+            if (id > 0 && playQueue.getOrNull(index)?.id == track.id) currentPlayId = id
+        }
+    }
+
+    private fun markSkipped() {
+        val id = currentPlayId
+        currentPlayId = -1L
+        if (id <= 0) return
+        scope.launch { runCatching { HistoryStore.markSkipped(context, id) } }
+    }
+
+    /** Find similar songs and add them near the end of the queue. */
+    private fun maybeAutoplay(track: Track, force: Boolean = false) {
+        if (!autoplay) return
+        if (JamManager.isGuest()) return
+        val upcoming = playQueue.size - index - 1
+        if (!force && upcoming >= 3) return
+        val gen = generation
+        autoplayJob?.cancel()
+        autoplayJob = scope.launch {
+            val picks = runCatching { Autoplay.recommend(context, track, playQueue) }
+                .getOrDefault(emptyList())
+            if (gen != generation || !autoplay) return@launch
+            val have = playQueue.map { it.id }.toMutableSet()
+            val need = (10 - (playQueue.size - index - 1)).coerceAtLeast(1)
+            val fresh = picks.filter { have.add(it.id) }.take(need)
+            if (fresh.isEmpty()) return@launch
+            val oldSize = playQueue.size
+            playQueue = playQueue + fresh
+            baseQueue = baseQueue + fresh
+            if (autoStartIndex < 0) autoStartIndex = oldSize
+            state = state.copy(queue = playQueue, autoplayIndex = autoStartIndex)
+            persist()
+            if (player.playbackState == Player.STATE_ENDED) {
+                val next = index + 1
+                if (next in playQueue.indices) {
+                    index = next
+                    resolveAndPlay()
+                }
+            }
+        }
+    }
+
+    /** Save the queue and playhead now and then so a restart can resume. */
+    private fun persist() {
+        if (playQueue.isEmpty() || index !in playQueue.indices) return
+        val now = System.currentTimeMillis()
+        if (now - lastPersistAt < 4000L) return
+        lastPersistAt = now
+        val position = if (player.mediaItemCount > 0) {
+            player.currentPosition.coerceAtLeast(0L)
+        } else {
+            state.positionMs.coerceAtLeast(0L)
+        }
+        PlaybackStore.save(context, playQueue, index, position, shuffle, repeat.name)
     }
 
     private fun startTicker() {
@@ -553,6 +763,7 @@ class PlaybackManager private constructor(app: Context) {
                 if (state.positionMs != position || state.durationMs != duration) {
                     state = state.copy(positionMs = position, durationMs = duration)
                 }
+                persist()
                 delay(500)
             }
         }

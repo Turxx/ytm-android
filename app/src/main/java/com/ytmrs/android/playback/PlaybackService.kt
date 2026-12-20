@@ -155,6 +155,15 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val playback = manager
+        if (playback != null && (playback.state.playing || playback.player.playWhenReady)) {
+            // Keep playing after the app is swiped from recents.
+            return
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         if (screenOffRegistered) {
             runCatching { unregisterReceiver(screenOffReceiver) }
@@ -177,12 +186,13 @@ class PlaybackService : MediaSessionService() {
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Playback",
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "Media controls for ytm-android"
                 setShowBadge(false)
                 enableLights(false)
                 enableVibration(false)
+                setSound(null, null)
             }
             nm.createNotificationChannel(channel)
         }
@@ -283,6 +293,7 @@ class PlaybackService : MediaSessionService() {
             .setShowWhen(false)
             .setOngoing(playing)
             .setSilent(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(android.R.drawable.ic_media_previous, "Previous", action(1, ACTION_PREVIOUS))
             .addAction(
                 if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
@@ -302,7 +313,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "ytm_playback"
+        private const val CHANNEL_ID = "ytm_playback_v2"
         private const val NOTIFY_ID = 1001
         private const val ACTION_PREVIOUS = "com.ytmrs.android.action.PREVIOUS"
         private const val ACTION_TOGGLE = "com.ytmrs.android.action.TOGGLE"
