@@ -1,0 +1,353 @@
+package com.ytmrs.android.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.ytmrs.core.Card
+import com.ytmrs.core.Shelf
+import com.ytmrs.core.ShelfKind
+import com.ytmrs.core.Thumb
+import com.ytmrs.core.Track
+
+fun formatDuration(seconds: UInt?): String? {
+    val total = seconds?.toInt() ?: return null
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+fun formatCount(count: ULong?): String? {
+    val n = count?.toLong() ?: return null
+    return when {
+        n >= 1_000_000_000 -> "%.1fB".format(n / 1_000_000_000.0)
+        n >= 1_000_000 -> "%.1fM".format(n / 1_000_000.0)
+        n >= 1_000 -> "%.1fK".format(n / 1_000.0)
+        else -> n.toString()
+    }
+}
+
+fun formatExact(count: ULong?): String? =
+    count?.let { "%,d".format(it.toLong()) }
+
+/** Smallest thumbnail whose square crop is at least [minPx] wide. */
+fun thumbUrl(thumbs: List<Thumb>, minPx: Int = 240): String? {
+    if (thumbs.isEmpty()) return null
+    fun side(t: Thumb): Int {
+        val w = t.width.toInt()
+        val h = t.height.toInt()
+        if (h <= 0) return w
+        val ratio = w.toFloat() / h.toFloat()
+        return when {
+            ratio > 1.6f -> h
+            ratio > 1.2f -> (h * 0.75f).toInt()
+            else -> w
+        }
+    }
+    return (thumbs.filter { side(it) >= minPx }.minByOrNull { side(it) }
+        ?: thumbs.maxByOrNull { side(it) })?.url
+}
+
+@Composable
+fun ThumbImage(
+    thumbs: List<Thumb>,
+    modifier: Modifier = Modifier,
+    round: Boolean = false,
+    minPx: Int = 240
+) {
+    val url = remember(thumbs, minPx) { thumbUrl(thumbs, minPx) }
+    val shape = if (round) CircleShape else RoundedCornerShape(8.dp)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        if (url != null) {
+            AsyncImage(
+                model = url,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+@Composable
+fun SectionTitle(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        modifier = modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        color = MaterialTheme.colorScheme.onBackground,
+        fontSize = 20.sp,
+        fontWeight = FontWeight.Bold
+    )
+}
+
+@Composable
+fun TrackRow(
+    track: Track,
+    index: Int? = null,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (index != null) {
+            Text(
+                text = index.toString(),
+                modifier = Modifier.width(24.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp
+            )
+        }
+        ThumbImage(track.thumbs, Modifier.size(48.dp), minPx = 120)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = track.title,
+                    modifier = Modifier.weight(1f, fill = false),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (track.explicit) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "E",
+                        modifier = Modifier
+                            .background(
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                RoundedCornerShape(2.dp)
+                            )
+                            .padding(horizontal = 3.dp, vertical = 1.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+            val artist = track.artists.joinToString(", ") { it.name }
+            val detail = listOfNotNull(
+                artist.takeIf { it.isNotBlank() },
+                track.album?.name
+            ).joinToString(" • ")
+            if (detail.isNotBlank()) {
+                Text(
+                    text = detail,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        formatDuration(track.duration)?.let { duration ->
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = duration,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp
+            )
+        }
+    }
+}
+
+@Composable
+fun CardItem(
+    card: Card,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(modifier = modifier.clickable(onClick = onClick)) {
+        ThumbImage(
+            thumbs = card.thumbs,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f),
+            round = card.round,
+            minPx = 320
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = card.title,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            lineHeight = 18.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (card.subtitle.isNotBlank()) {
+            Text(
+                text = card.subtitle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun CardRow(
+    cards: List<Card>,
+    onOpen: (com.ytmrs.core.Target) -> Unit,
+    modifier: Modifier = Modifier,
+    cardWidth: Dp = 148.dp
+) {
+    LazyRow(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        items(cards) { card ->
+            CardItem(
+                card = card,
+                modifier = Modifier.width(cardWidth),
+                onClick = { onOpen(card.target) }
+            )
+        }
+    }
+}
+
+@Composable
+fun ShelfBlock(
+    shelf: Shelf,
+    onOpen: (com.ytmrs.core.Target) -> Unit,
+    onPlay: (List<Track>, Int) -> Unit
+) {
+    Column(Modifier.fillMaxWidth()) {
+        shelf.strapline?.let { strap ->
+            Text(
+                text = strap.uppercase(),
+                modifier = Modifier.padding(horizontal = 16.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp,
+                letterSpacing = 1.sp
+            )
+        }
+        SectionTitle(shelf.title)
+        when (val kind = shelf.kind) {
+            is ShelfKind.Cards -> CardRow(kind.cards, onOpen)
+            is ShelfKind.Songs -> Column {
+                kind.tracks.forEachIndexed { i, track ->
+                    TrackRow(track, index = i + 1, onClick = { onPlay(kind.tracks, i) })
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+fun CardGrid(
+    cards: List<Card>,
+    onOpen: (com.ytmrs.core.Target) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        cards.chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                pair.forEach { card ->
+                    CardItem(
+                        card = card,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onOpen(card.target) }
+                    )
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+fun LoadingBox(modifier: Modifier = Modifier) {
+    Box(modifier = modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+    }
+}
+
+@Composable
+fun ErrorBox(message: String, onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = message,
+            color = MaterialTheme.colorScheme.error,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(12.dp))
+        Button(onClick = onRetry) { Text("Try again") }
+    }
+}
+
+@Composable
+fun MoreButton(loading: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(24.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary
+            )
+        } else {
+            TextButton(onClick = onClick) { Text("Load more") }
+        }
+    }
+}

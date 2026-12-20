@@ -1,0 +1,474 @@
+//! Audio stream resolution for playback.
+//!
+//! Ported from `ytm-rs/src/innertube.rs`: an anonymous InnerTube `/player` call
+//! with the visionOS client (plain Opus/AAC URLs), the iOS Producer client for
+//! songs visionOS refuses (Made for Kids songs and other unavailable videos),
+//! and HLS audio (itag 234) for networks that cut the file URLs off at 1 MiB.
+
+use anyhow::{anyhow, bail, Result};
+use base64::Engine;
+use serde_json::{json, Value};
+
+use crate::api::Api;
+use crate::types::StreamInfo;
+
+/// The visionOS client's user agent and stream header (as ytm-rs sends it).
+pub const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+/// The iOS Producer client's user agent (plays Made for Kids songs).
+pub const IOS_PRODUCER_UA: &str = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+
+const HL: &str = "en";
+const GL: &str = "US";
+const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+
+/// A client the player is asked as, with the profile yt-dlp uses for it.
+struct Client {
+    name: &'static str,
+    /// `X-YouTube-Client-Name`.
+    id: &'static str,
+    version: &'static str,
+    ua: &'static str,
+    model: &'static str,
+    os: &'static str,
+    os_version: &'static str,
+}
+
+const VISIONOS: Client = Client {
+    name: "VISIONOS",
+    id: "101",
+    version: "1.02",
+    ua: VISIONOS_UA,
+    model: "RealityDevice17,1",
+    os: "visionOS",
+    os_version: "26.5.23O471",
+};
+
+const IOS_PRODUCER: Client = Client {
+    name: "IOS_PRODUCER",
+    id: "92",
+    version: "0.147.945",
+    ua: IOS_PRODUCER_UA,
+    model: "iPhone16,2",
+    os: "iPhone",
+    os_version: "18.3.2.22D82",
+};
+
+/// The audio format a stream is picked in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Want {
+    /// To play: whichever sounds best, Opus or AAC.
+    Play,
+    /// AAC only.
+    Aac,
+}
+
+/// The player's `playabilityStatus` when it won't play the video: `status` is
+/// LOGIN_REQUIRED, UNPLAYABLE, ERROR and so on, `reason` the words it gives.
+#[derive(Debug)]
+pub struct Refused {
+    pub status: String,
+    pub reason: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.status, self.reason)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+fn needs_account(e: &anyhow::Error) -> bool {
+    let msg = e.to_string();
+    msg.contains("LOGIN_REQUIRED") || msg.contains("Premium")
+}
+
+fn not_available(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Refused>()
+        .is_some_and(|r| matches!(r.status.as_str(), "ERROR" | "UNPLAYABLE"))
+}
+
+/// Resolves a playable audio stream for `video_id`, signed out.
+///
+/// Tries visionOS (Opus itag 251, else AAC 140/139). If visionOS refuses the
+/// song (unavailable, Made for Kids), tries the iOS Producer client (AAC).
+pub async fn resolve_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
+    let vd = api.visitor_data(false).await;
+    match visionos_stream(api, video_id, &vd, Want::Play).await {
+        Ok(s) => Ok(s),
+        Err(e) if needs_account(&e) => bail!("Sign in to play this song ({e})"),
+        Err(e) if not_available(&e) => match ios_producer_stream(api, video_id).await {
+            Ok(s) => {
+                crate::log(&format!(
+                    "{video_id}: visionOS said {e}; iOS Producer plays it"
+                ));
+                Ok(s)
+            }
+            Err(ios) => Err(anyhow!(
+                "This song is not available ({e}; iOS Producer: {ios})"
+            )),
+        },
+        Err(e) => Err(e),
+    }
+}
+
+/// Resolves the HLS audio playlist (itag 234, AAC-LC) for `video_id`.
+/// Used where visionOS file URLs are cut off at 1 MiB.
+pub async fn hls_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
+    let vd = api.visitor_data(false).await;
+    let resp = match player(&api.http(), video_id, &vd, &VISIONOS).await {
+        Ok(r) => r,
+        Err(e) if needs_account(&e) => return Err(e),
+        Err(e) => {
+            crate::log(&format!(
+                "visionOS player (HLS): {e}; retrying with new visitor data"
+            ));
+            let vd = api.visitor_data(true).await;
+            player(&api.http(), video_id, &vd, &VISIONOS).await?
+        }
+    };
+    let master_url = resp["streamingData"]["hlsManifestUrl"]
+        .as_str()
+        .ok_or_else(|| anyhow!("no HLS manifest in visionOS player response"))?;
+    let http = api.http();
+    let get = |url: String| async move {
+        let r = http
+            .get(url)
+            .header("User-Agent", VISIONOS_UA)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await?
+            .error_for_status()?;
+        anyhow::Ok(r.text().await?)
+    };
+    let formats = resp["streamingData"]["adaptiveFormats"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let aac = audio_format(formats, 140);
+    let track = aac.and_then(|f| f["audioTrack"]["id"].as_str());
+    let master = get(master_url.to_owned()).await?;
+    let playlist_url = hls_audio_playlist(&master, "234", track)
+        .ok_or_else(|| anyhow!("no AAC audio (234) in the HLS manifest"))?;
+    let duration_ms = aac
+        .and_then(|f| f["approxDurationMs"].as_str()?.parse().ok())
+        .unwrap_or(0);
+    crate::log(&format!("visionOS: {video_id} HLS itag 234"));
+    Ok(StreamInfo {
+        url: playlist_url,
+        user_agent: VISIONOS_UA.to_owned(),
+        duration_ms,
+        size: 0,
+        opus: false,
+        itag: 234,
+        bitrate: None,
+        loudness_db: loudness(&resp, aac.unwrap_or(&Value::Null)),
+        hls: true,
+    })
+}
+
+async fn visionos_stream(
+    api: &Api,
+    video_id: &str,
+    vd: &str,
+    want: Want,
+) -> Result<StreamInfo> {
+    match player_stream(api, video_id, vd, &VISIONOS, want).await {
+        Ok(s) => Ok(s),
+        Err(e) if needs_account(&e) => Err(e),
+        Err(e) => {
+            // A stale or flagged visitor ID is the usual cause; retry once fresh.
+            crate::log(&format!("visionOS player: {e}; retrying with new visitor data"));
+            let vd = api.visitor_data(true).await;
+            player_stream(api, video_id, &vd, &VISIONOS, want).await
+        }
+    }
+}
+
+async fn ios_producer_stream(api: &Api, video_id: &str) -> Result<StreamInfo> {
+    let vd = api.visitor_data(false).await;
+    player_stream(api, video_id, &vd, &IOS_PRODUCER, Want::Aac).await
+}
+
+async fn player_stream(
+    api: &Api,
+    video_id: &str,
+    visitor_data: &str,
+    client: &Client,
+    want: Want,
+) -> Result<StreamInfo> {
+    let resp = player(&api.http(), video_id, visitor_data, client).await?;
+    let formats = resp["streamingData"]["adaptiveFormats"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    // Opus in WebM (251) when it's wanted; AAC-LC in MP4 (140), HE-AAC (139).
+    let itags: &[u64] = if want == Want::Aac {
+        &[140, 139]
+    } else {
+        &[251, 140, 139]
+    };
+    itags
+        .iter()
+        .find_map(|itag| {
+            let f = audio_format(formats, *itag)?;
+            let url = f["url"].as_str()?.to_owned();
+            Some(StreamInfo {
+                url,
+                user_agent: client.ua.to_owned(),
+                size: f["contentLength"].as_str()?.parse().ok().unwrap_or(0),
+                duration_ms: f["approxDurationMs"]
+                    .as_str()
+                    .and_then(|d| d.parse().ok())
+                    .unwrap_or(0),
+                loudness_db: loudness(&resp, f),
+                opus: *itag == 251,
+                itag: *itag as u32,
+                bitrate: bitrate(f),
+                hls: false,
+            })
+        })
+        .ok_or_else(|| anyhow!("no audio stream in {} player response", client.name))
+}
+
+async fn player(
+    http: &reqwest::Client,
+    video_id: &str,
+    visitor_data: &str,
+    client: &Client,
+) -> Result<Value> {
+    let body = json!({
+        "context": {"client": {
+            "clientName": client.name,
+            "clientVersion": client.version,
+            "deviceMake": "Apple",
+            "deviceModel": client.model,
+            "userAgent": client.ua,
+            "osName": client.os,
+            "osVersion": client.os_version,
+            "hl": HL,
+            "gl": GL,
+            "visitorData": visitor_data,
+        }},
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+    });
+    let resp: Value = http
+        .post(PLAYER_URL)
+        .header("User-Agent", client.ua)
+        .header("X-YouTube-Client-Name", client.id)
+        .header("X-YouTube-Client-Version", client.version)
+        .header("X-Goog-Visitor-Id", visitor_data)
+        .header("Origin", "https://www.youtube.com")
+        .timeout(std::time::Duration::from_secs(8))
+        .json(&body)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let status = &resp["playabilityStatus"];
+    if status["status"] != "OK" {
+        return Err(Refused {
+            status: status["status"]
+                .as_str()
+                .unwrap_or("UNPLAYABLE")
+                .to_owned(),
+            reason: status["reason"]
+                .as_str()
+                .unwrap_or("no reason given")
+                .to_owned(),
+        }
+        .into());
+    }
+    Ok(resp)
+}
+
+/// A format's bitrate (bps) by its metadata: the average one where it gives that.
+fn bitrate(format: &Value) -> Option<u64> {
+    format["averageBitrate"]
+        .as_u64()
+        .or(format["bitrate"].as_u64())
+        .filter(|&b| b > 0)
+}
+
+/// A format's loudness relative to YouTube's -14 LUFS target, falling back to
+/// the track-level figure in `playerConfig.audioConfig`.
+fn loudness(resp: &Value, format: &Value) -> Option<f32> {
+    format["loudnessDb"].as_f64().map(|v| v as f32).or_else(|| {
+        let a = &resp["playerConfig"]["audioConfig"];
+        let track = a["trackAbsoluteLoudnessLkfs"]
+            .as_f64()
+            .or_else(|| a["perceptualLoudnessDb"].as_f64())?;
+        Some((track - a["loudnessTargetLkfs"].as_f64().unwrap_or(-14.0)) as f32)
+    })
+}
+
+/// The audio format with `itag`, in the video's own language. A video with
+/// dubbed audio lists each itag once for every language, the dubs first. The
+/// original track says so in its `xtags`; failing that, the default one.
+fn audio_format(formats: &[Value], itag: u64) -> Option<&Value> {
+    let same = || formats.iter().filter(move |f| f["itag"] == itag);
+    same()
+        .find(|f| f["xtags"].as_str().is_some_and(is_original))
+        .or_else(|| same().find(|f| f["audioTrack"]["audioIsDefault"] == true))
+        .or_else(|| same().next())
+}
+
+/// `xtags` (URL-safe base64 of a protobuf of key/value pairs) holds
+/// `acont=original` for a video's original audio track, where a dub has
+/// `acont=dubbed` or `acont=dubbed-auto`.
+fn is_original(xtags: &str) -> bool {
+    // The pair's key and value, each after its field tag and length.
+    const PAIR: &[u8] = b"\x05acont\x12\x08original";
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(xtags.trim_end_matches('='))
+        .is_ok_and(|b| b.windows(PAIR.len()).any(|w| w == PAIR))
+}
+
+/// The URI of an HLS master playlist's audio rendition in `group`: the one of
+/// `track` (an `audioTrack` id) when the video has dubs, which the group lists
+/// too, and none of them marked default.
+fn hls_audio_playlist(master: &str, group: &str, track: Option<&str>) -> Option<String> {
+    let group = format!("GROUP-ID=\"{group}\"");
+    // A rendition without a URI plays from the video variants: of no use here.
+    let renditions = || {
+        master.lines().filter(|l| {
+            l.starts_with("#EXT-X-MEDIA:")
+                && l.contains("TYPE=AUDIO")
+                && l.contains(&group)
+                && l.contains("URI=\"")
+        })
+    };
+    let wanted = track.map(|t| format!("YT-EXT-AUDIO-CONTENT-ID=\"{t}\""));
+    let l = wanted
+        .and_then(|w| renditions().find(|l| l.contains(&w)))
+        .or_else(|| renditions().next())?;
+    let uri = &l[l.find("URI=\"")? + 5..];
+    Some(uri[..uri.find('"')?].to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dubbed_video_plays_its_original_track() {
+        // xtags as YouTube sends them: acont=dubbed:lang=ar, acont=original:lang=en-US.
+        let (dub, original) = (
+            "Cg8KBWFjb250EgZkdWJiZWQKCgoEbGFuZxICYXI",
+            "ChEKBWFjb250EghvcmlnaW5hbAoNCgRsYW5nEgVlbi1VUw",
+        );
+        assert!(is_original(original) && !is_original(dub) && !is_original("not base64!"));
+        let f = |itag: u64, xtags: Option<&str>, id: &str, default: bool| {
+            let mut f = json!({
+                "itag": itag,
+                "url": format!("https://a/{itag}/{id}"),
+                "audioTrack": {"id": id, "audioIsDefault": default},
+            });
+            if let Some(x) = xtags {
+                f["xtags"] = json!(x);
+            }
+            f
+        };
+        let dubbed = [
+            f(140, Some(dub), "ar.3", false),
+            f(140, Some(original), "en-US.4", true),
+            f(251, Some(dub), "ar.3", true),
+            f(251, Some(original), "en-US.4", false),
+        ];
+        assert_eq!(
+            audio_format(&dubbed, 140).unwrap()["url"],
+            "https://a/140/en-US.4"
+        );
+        // The original even where a dub is marked default.
+        assert_eq!(
+            audio_format(&dubbed, 251).unwrap()["url"],
+            "https://a/251/en-US.4"
+        );
+        // Without xtags, the default track.
+        let untagged = [f(140, None, "ar.3", false), f(140, None, "en.4", true)];
+        assert_eq!(
+            audio_format(&untagged, 140).unwrap()["url"],
+            "https://a/140/en.4"
+        );
+        // A song with one track: its only format.
+        let song = [json!({"itag": 140, "url": "https://a/140"})];
+        assert_eq!(audio_format(&song, 140).unwrap()["url"], "https://a/140");
+        assert_eq!(audio_format(&song, 251), None);
+    }
+
+    #[test]
+    fn a_dubbed_videos_hls_plays_its_own_track() {
+        let master = "#EXTM3U\n\
+            #EXT-X-MEDIA:URI=\"https://m/234/ar\",TYPE=AUDIO,GROUP-ID=\"234\",LANGUAGE=\"ar\",NAME=\"Arabic - dubbed\",YT-EXT-AUDIO-CONTENT-ID=\"ar.3\",DEFAULT=NO\n\
+            #EXT-X-MEDIA:URI=\"https://m/234/en\",TYPE=AUDIO,GROUP-ID=\"234\",LANGUAGE=\"en-US\",NAME=\"American English - original\",YT-EXT-AUDIO-CONTENT-ID=\"en-US.4\",DEFAULT=NO\n";
+        assert_eq!(
+            hls_audio_playlist(master, "234", Some("en-US.4")).as_deref(),
+            Some("https://m/234/en")
+        );
+        assert_eq!(
+            hls_audio_playlist(master, "234", None).as_deref(),
+            Some("https://m/234/ar")
+        );
+        // One without a URI, first: skipped.
+        let uriless = format!(
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Muxed\"\n{master}"
+        );
+        assert_eq!(
+            hls_audio_playlist(&uriless, "234", None).as_deref(),
+            Some("https://m/234/ar")
+        );
+        assert_eq!(hls_audio_playlist(master, "140", None), None);
+    }
+
+    #[test]
+    fn pick_audio_prefers_opus_then_aac() {
+        let resp = json!({
+            "streamingData": {
+                "adaptiveFormats": [
+                    {"itag": 139, "url": "https://a/139", "contentLength": "1126625", "approxDurationMs": "182000"},
+                    {"itag": 251, "url": "https://a/251", "contentLength": "2200000", "approxDurationMs": "182000"}
+                ]
+            }
+        });
+        let formats = resp["streamingData"]["adaptiveFormats"]
+            .as_array()
+            .unwrap();
+        assert_eq!(audio_format(formats, 251).unwrap()["url"], "https://a/251");
+        assert_eq!(audio_format(formats, 140), None);
+        assert_eq!(loudness(&resp, &json!({"loudnessDb": -2.5})), Some(-2.5));
+        assert_eq!(
+            loudness(
+                &json!({"playerConfig": {"audioConfig": {
+                    "trackAbsoluteLoudnessLkfs": -12.0,
+                    "loudnessTargetLkfs": -14.0
+                }}}),
+                &json!({})
+            ),
+            Some(2.0)
+        );
+    }
+
+    #[test]
+    fn refusal_kinds_are_told_apart() {
+        let refused = |status: &str, reason: &str| -> anyhow::Error {
+            Refused {
+                status: status.into(),
+                reason: reason.into(),
+            }
+            .into()
+        };
+        assert!(needs_account(&refused("LOGIN_REQUIRED", "Sign in to confirm")));
+        assert!(needs_account(&refused("UNPLAYABLE", "Premium only")));
+        assert!(!needs_account(&refused("ERROR", "This video is not available")));
+        assert!(not_available(&refused("ERROR", "gone")));
+        assert!(not_available(&refused("UNPLAYABLE", "Made for Kids")));
+        assert!(!not_available(&refused("LOGIN_REQUIRED", "Sign in")));
+        assert_eq!(
+            refused("UNPLAYABLE", "gone").to_string(),
+            "UNPLAYABLE: gone"
+        );
+    }
+}

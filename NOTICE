@@ -1,0 +1,9 @@
+ytm-android is a port of ytm-rs.
+
+ytm-rs
+Copyright (C) grapedjuice and contributors
+Source: https://github.com/grapedjuice/ytm-rs
+License: GNU General Public License version 3 only (GPL-3.0-only)
+
+This project keeps the same license. See LICENSE for the full license text.
+The app icon is copied from ytm-rs assets/icon/icon.png.

@@ -1,0 +1,26 @@
+[package]
+name = "ytm-core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Shared Rust core for ytm-android, a port of ytm-rs"
+publish = false
+
+[lib]
+name = "ytm_core"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+thiserror = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+uniffi = { version = "0.28.3", features = ["cli", "tokio"] }
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
