@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Pause
@@ -80,6 +81,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ytmrs.android.CoreClient
+import com.ytmrs.android.jam.JamManager
 import com.ytmrs.android.lyrics.LockLyricsActivity
 import com.ytmrs.android.lyrics.LyricsCoordinator
 import com.ytmrs.android.lyrics.LyricsStatus
@@ -246,7 +248,9 @@ fun NowPlayingScreen(
     val state = playback.state
     val track = state.current ?: return
     val context = LocalContext.current
+    val jam by JamManager.state.collectAsState()
     var showQueue by remember { mutableStateOf(false) }
+    var showJam by remember { mutableStateOf(false) }
     var dynamicOn by remember { mutableStateOf(DynamicBackgroundPrefs.enabled(context)) }
     val lyricsStatus by LyricsCoordinator.status.collectAsState()
     val lyricLines by LyricsCoordinator.lines.collectAsState()
@@ -305,6 +309,15 @@ fun NowPlayingScreen(
                         imageVector = Icons.Rounded.AllInclusive,
                         contentDescription = if (state.autoplay) "Autoplay on" else "Autoplay off",
                         tint = if (state.autoplay) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = { showJam = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Groups,
+                        contentDescription = if (jam.inRoom) "Listen Together room ${jam.code}"
+                        else "Listen Together",
+                        tint = if (jam.inRoom) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -649,6 +662,10 @@ fun NowPlayingScreen(
 
     if (showQueue) {
         QueueSheet(playback, onDismiss = { showQueue = false })
+    }
+
+    if (showJam) {
+        ListenTogetherDialog(onDismiss = { showJam = false })
     }
 
     if (showSources && lyricSources.size > 1) {
