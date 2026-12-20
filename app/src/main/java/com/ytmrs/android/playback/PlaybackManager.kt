@@ -606,16 +606,17 @@ class PlaybackManager private constructor(app: Context) {
             .setArtist(track.artists.joinToString(", ") { it.name })
             .setArtworkUri(artwork?.let(Uri::parse))
             .build()
-        val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(video.userAgent)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(30_000)
+        val http = ChunkedHttpDataSource.Factory(video.userAgent)
         val videoItem = MediaItem.Builder()
             .setUri(Uri.parse(video.url))
             .setMediaId(track.id)
             .setMediaMetadata(metadata)
             .build()
+        android.util.Log.d(
+            "YtmVideo",
+            "playVideo ${video.itag} ${video.height}p audio=${video.audioUrl != null} " +
+                "host=${Uri.parse(video.url).host} audioHost=${video.audioUrl?.let { Uri.parse(it).host }}"
+        )
         val videoSource = ProgressiveMediaSource.Factory(http).createMediaSource(videoItem)
         val source = if (video.audioUrl != null) {
             val audioItem = MediaItem.Builder()
@@ -725,15 +726,16 @@ class PlaybackManager private constructor(app: Context) {
                     .build()
             )
             .build()
-        val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(stream.userAgent)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(30_000)
         val source = if (stream.hls) {
-            HlsMediaSource.Factory(http).createMediaSource(item)
+            val hlsHttp = DefaultHttpDataSource.Factory()
+                .setUserAgent(stream.userAgent)
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(30_000)
+            HlsMediaSource.Factory(hlsHttp).createMediaSource(item)
         } else {
-            ProgressiveMediaSource.Factory(http).createMediaSource(item)
+            ProgressiveMediaSource.Factory(ChunkedHttpDataSource.Factory(stream.userAgent))
+                .createMediaSource(item)
         }
         val durationMs = stream.durationMs.toLong().takeIf { it > 0 } ?: state.durationMs
         videoHeight = 0
@@ -813,6 +815,11 @@ class PlaybackManager private constructor(app: Context) {
 
     private fun onError(error: PlaybackException) {
         val track = playQueue.getOrNull(index) ?: return
+        android.util.Log.w(
+            "YtmVideo",
+            "playback error videoMode=$videoMode videoHeight=$videoHeight: ${error.errorCodeName} " +
+                "${error.cause?.javaClass?.simpleName}: ${error.cause?.message}"
+        )
         if (videoMode && videoHeight > 0 && !LocalLibrary.isLocal(track.id)) {
             // Video failed: fall back to the song audio at the same spot.
             resumeMs = player.currentPosition.coerceAtLeast(0L)

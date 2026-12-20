@@ -20,11 +20,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.Inet4Address
+import java.net.InetAddress
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.TimeUnit
+
+private const val CHUNK = 128 * 1024L
 
 /** One song saved on the phone for offline play. */
 data class DownloadedTrack(
@@ -60,6 +68,21 @@ object DownloadManager {
     val message: StateFlow<String?> = _message.asStateFlow()
 
     private var loadedFor: Context? = null
+    /** googlevideo may refuse IPv6 clients; use IPv4 when it is there. */
+    private val ipv4Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = Dns.SYSTEM.lookup(hostname)
+            val v4 = all.filterIsInstance<Inet4Address>()
+            return if (v4.isNotEmpty()) v4 else all
+        }
+    }
+    private val http = OkHttpClient.Builder()
+        .dns(ipv4Dns)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
 
     fun init(context: Context) {
         val app = context.applicationContext
@@ -103,32 +126,61 @@ object DownloadManager {
                 val target = File(audioDir, "$videoId.$ext")
                 val tmp = File(audioDir, "$videoId.part")
                 temp = tmp
-                val conn = (URL(stream.url).openConnection() as HttpURLConnection).apply {
-                    setRequestProperty("User-Agent", stream.userAgent)
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                }
-                val total = stream.size.toLong().takeIf { it > 0L }
-                    ?: conn.contentLengthLong.takeIf { it > 0L } ?: 0L
-                conn.inputStream.use { input ->
-                    tmp.outputStream().use { output ->
-                        val buf = ByteArray(64 * 1024)
-                        var copied = 0L
-                        var lastTick = 0L
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            output.write(buf, 0, n)
-                            copied += n
-                            if (total > 0 && copied - lastTick > 256 * 1024) {
-                                lastTick = copied
-                                val pct = ((copied * 85) / total).toInt().coerceIn(0, 85)
-                                _progress.value = _progress.value + (videoId to pct)
+                var total = stream.size.toLong().takeIf { it > 0L } ?: -1L
+                var start = 0L
+                var copied = 0L
+                var lastTick = 0L
+                var stopRequested = false
+                // YouTube rejects requests without a bounded Range header.
+                tmp.outputStream().use { output ->
+                    while (true) {
+                        stopRequested = false
+                        val end = start + CHUNK - 1
+                        val request = Request.Builder()
+                            .url(stream.url)
+                            .header("User-Agent", stream.userAgent)
+                            .header("Accept-Encoding", "identity")
+                            .header("Range", "bytes=$start-$end")
+                            .build()
+                        val response = http.newCall(request).execute()
+                        var got = 0L
+                        response.use { resp ->
+                            Log.d("YtmDownload", "HTTP ${resp.code} from=$start final=${resp.request.url.host}")
+                            if (resp.code == 416) {
+                                stopRequested = true
+                                return@use
+                            }
+                            if (!resp.isSuccessful) {
+                                val body = runCatching { resp.body?.string()?.take(200) }.getOrNull()
+                                error("Server returned HTTP ${resp.code}${if (body.isNullOrBlank()) "" else ": $body"}")
+                            }
+                            resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                                ?.takeIf { it > 0L }?.let { if (total <= 0L) total = it }
+                            val input = resp.body?.byteStream() ?: error("Empty response")
+                            input.use {
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = it.read(buf)
+                                    if (n <= 0) break
+                                    output.write(buf, 0, n)
+                                    got += n
+                                    copied += n
+                                    if (total > 0 && copied - lastTick > 256 * 1024) {
+                                        lastTick = copied
+                                        val pct = ((copied * 85) / total).toInt().coerceIn(0, 85)
+                                        _progress.value = _progress.value + (videoId to pct)
+                                    }
+                                }
                             }
                         }
+                        if (stopRequested) break
+                        start += got
+                        if (got == 0L) break
+                        if (total > 0 && start >= total) break
+                        if (got < CHUNK) break
                     }
                 }
-                conn.disconnect()
+                if (copied == 0L) error("The server sent no audio data")
                 if (target.exists()) target.delete()
                 if (!tmp.renameTo(target)) {
                     tmp.copyTo(target, overwrite = true)
