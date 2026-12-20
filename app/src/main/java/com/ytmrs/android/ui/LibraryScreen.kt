@@ -59,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -95,7 +96,7 @@ fun LibraryScreen(
     val context = LocalContext.current
     val account = accountVm.state
     var showCookieDialog by remember { mutableStateOf(false) }
-    var localMode by remember { mutableStateOf(false) }
+    var source by remember { mutableIntStateOf(0) }
     LaunchedEffect(account.signedIn, accountVm.revision) {
         if (account.signedIn) libraryVm.onAccountChanged(accountVm.revision) else libraryVm.reset()
     }
@@ -113,7 +114,7 @@ fun LibraryScreen(
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Bold
             )
-            if (!localMode && account.signedIn) {
+            if (source == 0 && account.signedIn) {
                 IconButton(onClick = libraryVm::retry) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
@@ -129,30 +130,23 @@ fun LibraryScreen(
                 .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
-                selected = !localMode,
-                onClick = { localMode = false },
-                label = { Text("YouTube Music") },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.onBackground,
-                    selectedLabelColor = MaterialTheme.colorScheme.background,
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    labelColor = MaterialTheme.colorScheme.onSurface
+            listOf("YouTube Music", "On this phone", "Downloads").forEachIndexed { i, label ->
+                FilterChip(
+                    selected = source == i,
+                    onClick = { source = i },
+                    label = { Text(label, fontSize = 12.sp, maxLines = 1) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.onBackground,
+                        selectedLabelColor = MaterialTheme.colorScheme.background,
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        labelColor = MaterialTheme.colorScheme.onSurface
+                    )
                 )
-            )
-            FilterChip(
-                selected = localMode,
-                onClick = { localMode = true },
-                label = { Text("On this phone") },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.onBackground,
-                    selectedLabelColor = MaterialTheme.colorScheme.background,
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    labelColor = MaterialTheme.colorScheme.onSurface
-                )
-            )
+            }
         }
-        if (localMode) {
+        if (source == 2) {
+            DownloadsView(playback = playback, onPlay = onPlay)
+        } else if (source == 1) {
             LocalLibraryView(playback = playback, onPlay = onPlay)
         } else if (!account.signedIn) {
             SignedOutPanel(

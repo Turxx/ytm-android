@@ -29,6 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
@@ -78,6 +80,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -90,6 +93,8 @@ import com.ytmrs.android.jam.JamManager
 import com.ytmrs.android.lyrics.LockLyricsActivity
 import com.ytmrs.android.lyrics.LyricsCoordinator
 import com.ytmrs.android.lyrics.LyricsStatus
+import com.ytmrs.android.downloads.DownloadManager
+import com.ytmrs.android.downloads.DownloadedTrack
 import com.ytmrs.android.local.LocalLibrary
 import com.ytmrs.android.lyrics.NowPlayingSmoothLine
 import com.ytmrs.android.playback.PlaybackManager
@@ -258,8 +263,11 @@ fun NowPlayingScreen(
     val track = state.current ?: return
     val context = LocalContext.current
     val jam by JamManager.state.collectAsState()
+    val downloads by DownloadManager.items.collectAsState()
+    val downloadProgress by DownloadManager.progress.collectAsState()
     var showQueue by remember { mutableStateOf(false) }
     var showJam by remember { mutableStateOf(false) }
+    var showRemoveDownload by remember { mutableStateOf(false) }
     var dynamicOn by remember { mutableStateOf(DynamicBackgroundPrefs.enabled(context)) }
     val lyricsStatus by LyricsCoordinator.status.collectAsState()
     val lyricLines by LyricsCoordinator.lines.collectAsState()
@@ -269,7 +277,10 @@ fun NowPlayingScreen(
     val translatingLyrics by LyricsCoordinator.translating.collectAsState()
     var showSources by remember { mutableStateOf(false) }
     var showQuality by remember { mutableStateOf(false) }
-    val isRemote = !LocalLibrary.isLocal(track.id)
+    val dlId = track.id.removePrefix(DownloadedTrack.PREFIX)
+    val downloaded = downloads.any { it.videoId == dlId }
+    val dlPercent = downloadProgress[dlId]
+    val isRemote = !LocalLibrary.isLocal(track.id) && !downloaded
     var dragging by remember(track.id) { mutableStateOf(false) }
     var dragValue by remember(track.id) { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
@@ -332,6 +343,26 @@ fun NowPlayingScreen(
                         else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                if (!LocalLibrary.isLocal(track.id)) {
+                    IconButton(onClick = {
+                        when {
+                            downloaded -> showRemoveDownload = true
+                            dlPercent != null -> {}
+                            else -> DownloadManager.download(context, track)
+                        }
+                    }) {
+                        Icon(
+                            imageVector = if (downloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                            contentDescription = when {
+                                downloaded -> "Remove download"
+                                dlPercent != null -> "Downloading $dlPercent%"
+                                else -> "Download"
+                            },
+                            tint = if (downloaded || dlPercent != null) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 IconButton(onClick = { showQueue = true }) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
@@ -393,6 +424,16 @@ fun NowPlayingScreen(
                         }
                     }
                 }
+            }
+            if (dlPercent != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Downloading $dlPercent%",
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center
+                )
             }
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -721,6 +762,23 @@ fun NowPlayingScreen(
 
     if (showJam) {
         ListenTogetherDialog(onDismiss = { showJam = false })
+    }
+
+    if (showRemoveDownload) {
+        AlertDialog(
+            onDismissRequest = { showRemoveDownload = false },
+            title = { Text("Remove download?") },
+            text = { Text("This removes the saved audio, cover and lyrics for this song.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    DownloadManager.remove(context, dlId)
+                    showRemoveDownload = false
+                }) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRemoveDownload = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showQuality) {

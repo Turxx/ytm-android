@@ -268,6 +268,18 @@ object LyricsCoordinator {
         translateJob?.cancel()
         val loader = fetcher ?: return
         fetchJob = scope.launch {
+            val saved = appContext?.let {
+                com.ytmrs.android.downloads.DownloadManager.savedSource(it, id)
+            }
+            if (saved != null && !saved.isEmpty) {
+                if (trackKey != id) return@launch
+                _status.value = LyricsStatus.READY
+                fetchedSources = listOf(saved)
+                _sources.value = fetchedSources
+                _selectedSource.value = 0
+                publishSource()
+                return@launch
+            }
             val result = withContext(Dispatchers.IO) {
                 runCatching { loader.get(id, artist, title, durationMs, album) }.getOrNull()
             }
@@ -287,6 +299,20 @@ object LyricsCoordinator {
                 _selectedSource.value = if (pinnedIndex >= 0) pinnedIndex else 0
                 publishSource()
             }
+        }
+    }
+
+    /** Finds lyrics for any song now, for saving with a download. */
+    suspend fun fetchSourceFor(
+        videoId: String,
+        title: String,
+        artist: String,
+        album: String?,
+        durationMs: Long
+    ): LyricsSource? {
+        val loader = fetcher ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching { loader.get(videoId, artist, title, durationMs, album)?.source }.getOrNull()
         }
     }
 

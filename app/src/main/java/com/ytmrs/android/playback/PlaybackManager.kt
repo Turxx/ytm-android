@@ -22,6 +22,8 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.ytmrs.android.CoreClient
 import com.ytmrs.android.RecentStore
+import com.ytmrs.android.downloads.DownloadManager
+import java.io.File
 import com.ytmrs.android.jam.JamManager
 import com.ytmrs.android.local.HistoryStore
 import com.ytmrs.android.local.LocalLibrary
@@ -470,6 +472,10 @@ class PlaybackManager private constructor(app: Context) {
                     if (gen == generation) playLocal(track)
                     return@launch
                 }
+                if (DownloadManager.isDownloaded(context, track.id)) {
+                    if (gen == generation) playDownloaded(track)
+                    return@launch
+                }
                 if (videoMode) {
                     val video = try {
                         CoreClient.io { videoStream(track.id, VideoPrefs.maxHeight(context).toUInt()) }
@@ -513,10 +519,62 @@ class PlaybackManager private constructor(app: Context) {
         }
     }
 
+    /** Play a downloaded song from app storage (works offline). */
+    private fun playDownloaded(track: Track) {
+        val entry = DownloadManager.find(context, track.id)
+        val uri = DownloadManager.uriFor(context, track.id)
+        if (entry == null || uri == null) {
+            state = state.copy(
+                loading = false,
+                buffering = false,
+                playing = false,
+                error = "This download is missing"
+            )
+            return
+        }
+        val durationMs = (track.duration?.toLong() ?: 0L) * 1000
+        val item = MediaItem.Builder()
+            .setUri(uri)
+            .setMediaId(track.id)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artists.joinToString(", ") { it.name })
+                    .setArtworkUri(entry.art?.let { Uri.fromFile(File(it)) })
+                    .build()
+            )
+            .build()
+        videoHeight = 0
+        state = state.copy(
+            loading = false,
+            buffering = true,
+            playing = false,
+            durationMs = durationMs,
+            error = null,
+            videoHeight = 0
+        )
+        player.setMediaItem(item)
+        player.prepare()
+        val resumeAt = if (resumeTrackId == track.id) resumeMs else 0L
+        resumeMs = 0L
+        resumeTrackId = null
+        if (resumeAt > 0) player.seekTo(resumeAt)
+        val pause = remotePause
+        remotePause = null
+        if (pause == true) {
+            player.playWhenReady = false
+            player.pause()
+        } else {
+            player.play()
+        }
+        publish()
+        maybeAutoplay(track)
+    }
+
     /** Turn video on or off for the current remote song, keeping the playhead. */
     fun toggleVideo() {
         val track = playQueue.getOrNull(index) ?: return
-        if (LocalLibrary.isLocal(track.id)) return
+        if (LocalLibrary.isLocal(track.id) || DownloadManager.isDownloaded(context, track.id)) return
         videoMode = !videoMode
         state = state.copy(videoMode = videoMode)
         if (player.mediaItemCount > 0) {
@@ -530,7 +588,7 @@ class PlaybackManager private constructor(app: Context) {
     fun reapplyVideoQuality() {
         if (!videoMode) return
         val track = playQueue.getOrNull(index) ?: return
-        if (LocalLibrary.isLocal(track.id)) return
+        if (LocalLibrary.isLocal(track.id) || DownloadManager.isDownloaded(context, track.id)) return
         if (player.mediaItemCount > 0) {
             resumeMs = player.currentPosition.coerceAtLeast(0L)
             resumeTrackId = track.id
@@ -764,7 +822,7 @@ class PlaybackManager private constructor(app: Context) {
             resolveAndPlay()
             return
         }
-        if (LocalLibrary.isLocal(track.id)) {
+        if (LocalLibrary.isLocal(track.id) || DownloadManager.isDownloaded(context, track.id)) {
             state = state.copy(
                 playing = false,
                 buffering = false,

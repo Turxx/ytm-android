@@ -1,0 +1,312 @@
+package com.ytmrs.android.downloads
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import android.widget.Toast
+import com.ytmrs.android.CoreClient
+import com.ytmrs.android.TrackJson
+import com.ytmrs.android.lyrics.LyricLine
+import com.ytmrs.android.lyrics.LyricsCoordinator
+import com.ytmrs.android.lyrics.LyricsSource
+import com.ytmrs.android.lyrics.SyncKind
+import com.ytmrs.core.Track
+import com.ytmrs.core.Thumb
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** One song saved on the phone for offline play. */
+data class DownloadedTrack(
+    val track: Track,
+    val file: String,
+    val art: String?,
+    val codec: String,
+    val bitrate: Int,
+    val addedAt: Long
+) {
+    val videoId: String get() = track.id.removePrefix(PREFIX)
+
+    companion object {
+        const val PREFIX = "dl:"
+    }
+}
+
+/**
+ * Saves songs to app storage: audio, cover art and lyrics. The Library has a
+ * Downloads section that reads this list.
+ */
+object DownloadManager {
+    private const val DIR = "downloads"
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _items = MutableStateFlow<List<DownloadedTrack>>(emptyList())
+    val items: StateFlow<List<DownloadedTrack>> = _items.asStateFlow()
+
+    private val _progress = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val progress: StateFlow<Map<String, Int>> = _progress.asStateFlow()
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    private var loadedFor: Context? = null
+
+    fun init(context: Context) {
+        val app = context.applicationContext
+        if (loadedFor === app) return
+        loadedFor = app
+        _items.value = load(app)
+    }
+
+    fun trackId(videoId: String): String = DownloadedTrack.PREFIX + videoId
+
+    fun find(context: Context, trackId: String): DownloadedTrack? {
+        init(context)
+        val id = trackId.removePrefix(DownloadedTrack.PREFIX)
+        return _items.value.firstOrNull { it.videoId == id }
+    }
+
+    fun isDownloaded(context: Context, trackId: String): Boolean = find(context, trackId) != null
+
+    fun uriFor(context: Context, trackId: String): Uri? {
+        val entry = find(context, trackId) ?: return null
+        val file = File(entry.file)
+        return if (file.exists()) Uri.fromFile(file) else null
+    }
+
+    fun download(context: Context, track: Track) {
+        val app = context.applicationContext
+        init(app)
+        val videoId = track.id.removePrefix(DownloadedTrack.PREFIX)
+        if (videoId.isBlank()) return
+        if (_items.value.any { it.videoId == videoId } || _progress.value.containsKey(videoId)) return
+        _progress.value = _progress.value + (videoId to 0)
+        _message.value = null
+        Log.d("YtmDownload", "start $videoId (${track.title})")
+        scope.launch {
+            var temp: File? = null
+            try {
+                val stream = CoreClient.io { stream(videoId) }
+                Log.d("YtmDownload", "stream hls=${stream.hls} opus=${stream.opus} size=${stream.size} url=${stream.url.take(60)}")
+                val audioDir = File(dir(app), "audio").apply { mkdirs() }
+                val ext = if (stream.opus) "webm" else "m4a"
+                val target = File(audioDir, "$videoId.$ext")
+                val tmp = File(audioDir, "$videoId.part")
+                temp = tmp
+                val conn = (URL(stream.url).openConnection() as HttpURLConnection).apply {
+                    setRequestProperty("User-Agent", stream.userAgent)
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                }
+                val total = stream.size.toLong().takeIf { it > 0L }
+                    ?: conn.contentLengthLong.takeIf { it > 0L } ?: 0L
+                conn.inputStream.use { input ->
+                    tmp.outputStream().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        var copied = 0L
+                        var lastTick = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            copied += n
+                            if (total > 0 && copied - lastTick > 256 * 1024) {
+                                lastTick = copied
+                                val pct = ((copied * 85) / total).toInt().coerceIn(0, 85)
+                                _progress.value = _progress.value + (videoId to pct)
+                            }
+                        }
+                    }
+                }
+                conn.disconnect()
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                temp = null
+                _progress.value = _progress.value + (videoId to 88)
+
+                // Cover art.
+                var artPath: String? = null
+                val artUrl = track.thumbs
+                    .maxByOrNull { it.width.toLong() * it.height.toLong() }
+                    ?.url
+                if (!artUrl.isNullOrBlank()) {
+                    val artDir = File(dir(app), "art").apply { mkdirs() }
+                    val artFile = File(artDir, "$videoId.jpg")
+                    runCatching {
+                        val c = (URL(artUrl).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 5000
+                            readTimeout = 5000
+                        }
+                        c.inputStream.use { input -> artFile.outputStream().use { input.copyTo(it) } }
+                        c.disconnect()
+                        if (artFile.length() > 0) artPath = artFile.absolutePath else artFile.delete()
+                    }
+                }
+                _progress.value = _progress.value + (videoId to 93)
+
+                // Saved lyrics: fetch them now so they work offline later.
+                val artist = track.artists.joinToString(", ") { it.name }
+                val album = track.album?.name
+                val durationMs = (track.duration?.toLong() ?: 0L) * 1000
+                val lyrics = LyricsCoordinator.fetchSourceFor(videoId, track.title, artist, album, durationMs)
+                if (lyrics != null && !lyrics.isEmpty) saveLyrics(app, videoId, lyrics)
+                _progress.value = _progress.value + (videoId to 98)
+
+                val storedTrack = track.copy(
+                    id = trackId(videoId),
+                    thumbs = if (artPath != null) {
+                        listOf(Thumb(Uri.fromFile(File(artPath)).toString(), 512u, 512u))
+                    } else {
+                        emptyList()
+                    }
+                )
+                val entry = DownloadedTrack(
+                    track = storedTrack,
+                    file = target.absolutePath,
+                    art = artPath,
+                    codec = if (stream.opus) "OPUS" else "AAC",
+                    bitrate = (stream.bitrate ?: 0uL).toInt(),
+                    addedAt = System.currentTimeMillis()
+                )
+                _items.value = _items.value.filter { it.videoId != videoId } + entry
+                save(app)
+                _message.value = "Saved \"${track.title}\" to Downloads"
+                Log.d("YtmDownload", "done $videoId size=${target.length()} art=${artPath != null} lyrics=${lyrics != null}")
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(app, "Saved to Downloads", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                runCatching { temp?.delete() }
+                Log.w("YtmDownload", "failed $videoId: ${e.javaClass.simpleName}: ${e.message}")
+                _message.value = "Download failed: ${e.message ?: "unknown error"}"
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(app, _message.value, Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                _progress.value = _progress.value - videoId
+            }
+        }
+    }
+
+    fun remove(context: Context, videoId: String) {
+        val app = context.applicationContext
+        init(app)
+        val entry = _items.value.firstOrNull { it.videoId == videoId } ?: return
+        runCatching { File(entry.file).delete() }
+        runCatching { entry.art?.let { File(it).delete() } }
+        runCatching { File(lyricsDir(app), "$videoId.json").delete() }
+        _items.value = _items.value.filter { it.videoId != videoId }
+        save(app)
+    }
+
+    /** Lyrics saved when the song was downloaded, if any. */
+    fun savedSource(context: Context, videoId: String): LyricsSource? {
+        val id = videoId.removePrefix(DownloadedTrack.PREFIX)
+        val file = File(lyricsDir(context.applicationContext), "$id.json")
+        if (!file.exists()) return null
+        return runCatching {
+            val obj = JSONObject(file.readText())
+            val arr = obj.optJSONArray("lines") ?: JSONArray()
+            val lines = (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                LyricLine(
+                    timeMs = o.optLong("t", 0L),
+                    text = o.optString("x", ""),
+                    translation = o.optString("tr", "").takeIf { it.isNotBlank() },
+                    romanization = o.optString("ro", "").takeIf { it.isNotBlank() },
+                    endMs = o.optLong("e", 0L),
+                    instrumental = o.optBoolean("i", false)
+                )
+            }
+            val plain = if (obj.isNull("plain")) null else obj.optString("plain", "")
+            val sync = runCatching { SyncKind.valueOf(obj.optString("sync", "LINE")) }.getOrDefault(SyncKind.LINE)
+            LyricsSource(
+                id = "saved",
+                name = "Saved lyrics",
+                synced = lines,
+                plain = plain,
+                priority = 0,
+                sync = sync
+            )
+        }.getOrNull()
+    }
+
+    private fun saveLyrics(context: Context, videoId: String, source: LyricsSource) {
+        runCatching {
+            val arr = JSONArray()
+            for (l in source.synced) {
+                arr.put(JSONObject().apply {
+                    put("t", l.timeMs)
+                    put("x", l.text)
+                    l.translation?.let { put("tr", it) }
+                    l.romanization?.let { put("ro", it) }
+                    put("e", l.endMs)
+                    put("i", l.instrumental)
+                })
+            }
+            val obj = JSONObject().apply {
+                put("lines", arr)
+                put("plain", source.plain ?: JSONObject.NULL)
+                put("sync", source.sync.name)
+            }
+            val lyricsDir = lyricsDir(context).apply { mkdirs() }
+            File(lyricsDir, "$videoId.json").writeText(obj.toString())
+        }
+    }
+
+    private fun dir(context: Context) = File(context.applicationContext.filesDir, DIR)
+    private fun lyricsDir(context: Context) = File(dir(context), "lyrics")
+
+    private fun load(context: Context): List<DownloadedTrack> {
+        val file = File(dir(context), "index.json")
+        if (!file.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(file.readText())
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val track = TrackJson.fromJson(o.optJSONObject("track") ?: return@mapNotNull null)
+                    ?: return@mapNotNull null
+                val audio = o.optString("file", "")
+                if (audio.isBlank() || !File(audio).exists()) return@mapNotNull null
+                DownloadedTrack(
+                    track = track.copy(id = trackId(track.id.removePrefix(DownloadedTrack.PREFIX))),
+                    file = audio,
+                    art = o.optString("art", "").takeIf { it.isNotBlank() },
+                    codec = o.optString("codec", ""),
+                    bitrate = o.optInt("bitrate", 0),
+                    addedAt = o.optLong("addedAt", 0L)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun save(context: Context) {
+        runCatching {
+            val arr = JSONArray()
+            for (d in _items.value) {
+                arr.put(JSONObject().apply {
+                    put("track", TrackJson.toJson(d.track))
+                    put("file", d.file)
+                    put("art", d.art ?: "")
+                    put("codec", d.codec)
+                    put("bitrate", d.bitrate)
+                    put("addedAt", d.addedAt)
+                })
+            }
+            File(dir(context).apply { mkdirs() }, "index.json").writeText(arr.toString())
+        }
+    }
+}

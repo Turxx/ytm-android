@@ -5,6 +5,7 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import com.ytmrs.android.downloads.DownloadManager
 import com.ytmrs.android.local.LocalLibrary
 import com.ytmrs.android.local.LocalScanWorker
 
@@ -14,6 +15,7 @@ class YtmApp : Application() {
         super.onCreate()
         CoreClient.init(this)
         LocalLibrary.init(this)
+        DownloadManager.init(this)
         LocalScanWorker.schedulePeriodic(this)
         val handler = Handler(Looper.getMainLooper())
         var lastChange = 0L

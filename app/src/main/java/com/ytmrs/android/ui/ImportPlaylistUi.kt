@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,7 +41,9 @@ import com.ytmrs.android.playback.PlaybackManager
 import com.ytmrs.android.transfer.ImportEntry
 import com.ytmrs.android.transfer.ImportedPlaylists
 import com.ytmrs.android.transfer.MatchStatus
+import com.ytmrs.android.transfer.SpotifyAuth
 import com.ytmrs.android.transfer.SpotifyImport
+import com.ytmrs.android.transfer.SpotifyPlaylist
 import com.ytmrs.core.Track
 import kotlinx.coroutines.launch
 
@@ -64,6 +67,21 @@ fun PlaylistImportDialog(playback: PlaybackManager, onDismiss: () -> Unit) {
     var fixQuery by remember { mutableStateOf("") }
     var fixResults by remember { mutableStateOf<List<Track>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+    var clientId by remember { mutableStateOf(SpotifyAuth.clientId(context)) }
+    var loggedIn by remember { mutableStateOf(SpotifyAuth.isLoggedIn(context)) }
+    var loginBusy by remember { mutableStateOf(false) }
+    var spotifyError by remember { mutableStateOf<String?>(null) }
+    var spotifyPlaylists by remember { mutableStateOf<List<SpotifyPlaylist>>(emptyList()) }
+
+    LaunchedEffect(loggedIn) {
+        if (loggedIn) {
+            scope.launch {
+                SpotifyAuth.playlists(context)
+                    .onSuccess { spotifyPlaylists = it; spotifyError = null }
+                    .onFailure { spotifyError = it.message }
+            }
+        }
+    }
 
     val csvPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -87,8 +105,7 @@ fun PlaylistImportDialog(playback: PlaybackManager, onDismiss: () -> Unit) {
         }
     }
 
-    fun startMatching() {
-        val parsed = SpotifyImport.parse(text)
+    fun matchList(parsed: List<ImportEntry>, playlistName: String) {
         if (parsed.isEmpty()) {
             error = "No songs found. Use one \"Artist - Title\" line per song."
             return
@@ -101,7 +118,7 @@ fun PlaylistImportDialog(playback: PlaybackManager, onDismiss: () -> Unit) {
                 entries = SpotifyImport.match(parsed) { done, total ->
                     progress = "Matching $done / $total"
                 }
-                if (name.isBlank()) name = "Imported playlist"
+                name = playlistName.ifBlank { "Imported playlist" }.take(60)
                 step = 1
             } catch (e: Exception) {
                 error = e.message ?: "Could not match the songs"
@@ -110,6 +127,10 @@ fun PlaylistImportDialog(playback: PlaybackManager, onDismiss: () -> Unit) {
                 progress = ""
             }
         }
+    }
+
+    fun startMatching() {
+        matchList(SpotifyImport.parse(text), name)
     }
 
     AlertDialog(
@@ -125,9 +146,126 @@ fun PlaylistImportDialog(playback: PlaybackManager, onDismiss: () -> Unit) {
             ) {
                 if (step == 0) {
                     Text(
-                        text = "Paste an Exportify CSV file or an \"Artist - Title\" list. The app only reads song names. It never plays or downloads Spotify audio.",
+                        text = "SPOTIFY LOGIN",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Make an app at developer.spotify.com. Add the redirect URI http://127.0.0.1:8765/callback and paste the Client ID here. Login only reads song names. Audio stays on YouTube Music with the same quality and lyrics.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp
+                        fontSize = 11.sp
+                    )
+                    OutlinedTextField(
+                        value = clientId,
+                        onValueChange = { clientId = it.trim() },
+                        label = { Text("Spotify Client ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                SpotifyAuth.setClientId(context, clientId)
+                                spotifyError = null
+                            },
+                            enabled = !loginBusy,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Save ID", fontSize = 12.sp) }
+                        Button(
+                            onClick = {
+                                if (loggedIn) {
+                                    SpotifyAuth.logout(context)
+                                    loggedIn = false
+                                    spotifyPlaylists = emptyList()
+                                    spotifyError = null
+                                } else {
+                                    SpotifyAuth.setClientId(context, clientId)
+                                    loginBusy = true
+                                    spotifyError = null
+                                    scope.launch {
+                                        val res = SpotifyAuth.login(context)
+                                        loginBusy = false
+                                        res.onSuccess { loggedIn = true }
+                                            .onFailure { spotifyError = it.message }
+                                    }
+                                }
+                            },
+                            enabled = !loginBusy,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                if (loginBusy) "Waiting for browser…"
+                                else if (loggedIn) "Logout" else "Login with Spotify",
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    spotifyError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+                    }
+                    if (loggedIn) {
+                        if (spotifyPlaylists.isEmpty()) {
+                            Text(
+                                text = "Loading your Spotify playlists…",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 11.sp
+                            )
+                        }
+                        for (p in spotifyPlaylists) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        p.name,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${p.trackCount} songs" +
+                                            if (p.owner.isNotBlank()) " · ${p.owner}" else "",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        if (!matching) {
+                                            matching = true
+                                            error = null
+                                            progress = "Reading playlist…"
+                                            scope.launch {
+                                                try {
+                                                    val list = SpotifyAuth.playlistEntries(context, p.id)
+                                                        .getOrThrow()
+                                                    progress = "Starting…"
+                                                    entries = SpotifyImport.match(list) { done, total ->
+                                                        progress = "Matching $done / $total"
+                                                    }
+                                                    name = p.name.take(60)
+                                                    step = 1
+                                                } catch (e: Exception) {
+                                                    error = e.message ?: "Could not read the playlist"
+                                                } finally {
+                                                    matching = false
+                                                    progress = ""
+                                                }
+                                            }
+                                        }
+                                    },
+                                    enabled = !matching
+                                ) { Text("Import", fontSize = 12.sp) }
+                            }
+                        }
+                    }
+                    Text(
+                        text = "OR IMPORT A CSV OR TEXT LIST",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                     OutlinedTextField(
                         value = name,
