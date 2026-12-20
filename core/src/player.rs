@@ -10,7 +10,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 use crate::api::Api;
-use crate::types::StreamInfo;
+use crate::types::{StreamInfo, VideoStream};
 
 /// The visionOS client's user agent and stream header (as ytm-rs sends it).
 pub const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
@@ -110,6 +110,92 @@ pub async fn resolve_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
         },
         Err(e) => Err(e),
     }
+}
+
+/// Resolves a video stream for `video_id` signed out. Picks the best MP4
+/// video (muxed if it already has sound, else video-only with a separate
+/// AAC/Opus audio stream) with a height up to `max_height` pixels; 0 means
+/// up to 1080p.
+pub async fn resolve_video(api: &Api, video_id: &str, max_height: u32) -> Result<VideoStream> {
+    let vd = api.visitor_data(false).await;
+    let resp = match player(&api.http(), video_id, &vd, &VISIONOS).await {
+        Ok(r) => r,
+        Err(e) if needs_account(&e) => return Err(e),
+        Err(e) => {
+            crate::log(&format!(
+                "visionOS player (video): {e}; retrying with new visitor data"
+            ));
+            let vd = api.visitor_data(true).await;
+            player(&api.http(), video_id, &vd, &VISIONOS).await?
+        }
+    };
+    let empty: Vec<Value> = Vec::new();
+    let muxed = resp["streamingData"]["formats"]
+        .as_array()
+        .unwrap_or(&empty);
+    let adaptive = resp["streamingData"]["adaptiveFormats"]
+        .as_array()
+        .unwrap_or(&empty);
+    let limit = if max_height == 0 { 1080 } else { max_height };
+
+    // (format, muxed, height)
+    let mut candidates: Vec<(&Value, bool, u32)> = Vec::new();
+    for (list, is_muxed) in [(muxed, true), (adaptive, false)] {
+        for f in list {
+            if f["url"].as_str().is_none() {
+                continue;
+            }
+            let mime = f["mimeType"].as_str().unwrap_or("");
+            if !mime.starts_with("video/mp4") {
+                continue;
+            }
+            let h = f["height"].as_u64().unwrap_or(0) as u32;
+            if h == 0 {
+                continue;
+            }
+            candidates.push((f, is_muxed, h));
+        }
+    }
+    if candidates.is_empty() {
+        bail!("No video is available for this song");
+    }
+    // Best under the limit; when none fits, the smallest picture there is.
+    let mut fitting: Vec<&(&Value, bool, u32)> = candidates.iter().filter(|c| c.2 <= limit).collect();
+    if fitting.is_empty() {
+        let min_h = candidates.iter().map(|c| c.2).min().unwrap_or(0);
+        fitting = candidates.iter().filter(|c| c.2 == min_h).collect();
+    }
+    // Highest picture wins; muxed wins a tie.
+    fitting.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+    let &(f, is_muxed, height) = fitting[0];
+    let url = f["url"].as_str().unwrap_or("").to_owned();
+    let audio_url = if is_muxed {
+        None
+    } else {
+        let aac = audio_format(adaptive, 140).or_else(|| audio_format(adaptive, 251));
+        Some(
+            aac.and_then(|a| a["url"].as_str())
+                .ok_or_else(|| anyhow!("video has no audio stream to pair with"))?
+                .to_owned(),
+        )
+    };
+    let duration_ms = f["approxDurationMs"]
+        .as_str()
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(0);
+    crate::log(&format!(
+        "visionOS: {video_id} video itag {} ({height}p, {})",
+        f["itag"].as_u64().unwrap_or(0),
+        if is_muxed { "muxed" } else { "video only" }
+    ));
+    Ok(VideoStream {
+        url,
+        audio_url,
+        user_agent: VISIONOS_UA.to_owned(),
+        duration_ms,
+        itag: f["itag"].as_u64().unwrap_or(0) as u32,
+        height,
+    })
 }
 
 /// Resolves the HLS audio playlist (itag 234, AAC-LC) for `video_id`.

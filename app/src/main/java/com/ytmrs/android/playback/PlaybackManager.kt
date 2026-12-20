@@ -18,6 +18,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.ytmrs.android.CoreClient
 import com.ytmrs.android.RecentStore
@@ -27,6 +28,7 @@ import com.ytmrs.android.local.LocalLibrary
 import com.ytmrs.android.lyrics.LyricsCoordinator
 import com.ytmrs.core.StreamInfo
 import com.ytmrs.core.Track
+import com.ytmrs.core.VideoStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,7 +56,11 @@ data class PlaybackState(
     /** Autoplay adds similar songs near the end of the queue. */
     val autoplay: Boolean = true,
     /** First queue index added by autoplay, or -1. */
-    val autoplayIndex: Int = -1
+    val autoplayIndex: Int = -1,
+    /** Video mode is on for remote songs. */
+    val videoMode: Boolean = false,
+    /** Video picture height when the video is showing; 0 when only audio plays. */
+    val videoHeight: Int = 0
 ) {
     val current: Track? get() = queue.getOrNull(index)
 }
@@ -109,6 +115,9 @@ class PlaybackManager private constructor(app: Context) {
     /** A Listen Together seek/pause to apply when the remote song is ready. */
     private var remoteSeekMs: Long? = null
     private var remotePause: Boolean? = null
+    /** Video mode: play the picture of remote songs. */
+    private var videoMode = false
+    private var videoHeight = 0
 
     init {
         autoplay = AutoplayPrefs.enabled(context)
@@ -450,13 +459,33 @@ class PlaybackManager private constructor(app: Context) {
             buffering = false,
             positionMs = 0,
             durationMs = (track.duration?.toLong() ?: 0L) * 1000,
-            error = null
+            error = null,
+            videoMode = videoMode,
+            videoHeight = 0
         )
+        videoHeight = 0
         resolveJob = scope.launch {
             try {
                 if (LocalLibrary.isLocal(track.id)) {
                     if (gen == generation) playLocal(track)
                     return@launch
+                }
+                if (videoMode) {
+                    val video = try {
+                        CoreClient.io { videoStream(track.id, VideoPrefs.maxHeight(context).toUInt()) }
+                    } catch (e: Exception) {
+                        if (gen != generation) return@launch
+                        // Video did not resolve: play the song audio instead.
+                        videoMode = false
+                        state = state.copy(videoMode = false)
+                        android.util.Log.w("YtmVideo", "video failed: ${e.message}")
+                        null
+                    }
+                    if (video != null) {
+                        if (gen != generation) return@launch
+                        playVideo(track, video)
+                        return@launch
+                    }
                 }
                 val stream = CoreClient.io { stream(track.id) }
                 if (gen != generation) return@launch
@@ -484,6 +513,94 @@ class PlaybackManager private constructor(app: Context) {
         }
     }
 
+    /** Turn video on or off for the current remote song, keeping the playhead. */
+    fun toggleVideo() {
+        val track = playQueue.getOrNull(index) ?: return
+        if (LocalLibrary.isLocal(track.id)) return
+        videoMode = !videoMode
+        state = state.copy(videoMode = videoMode)
+        if (player.mediaItemCount > 0) {
+            resumeMs = player.currentPosition.coerceAtLeast(0L)
+            resumeTrackId = track.id
+        }
+        resolveAndPlay()
+    }
+
+    /** Reload the video with the chosen quality, keeping the playhead. */
+    fun reapplyVideoQuality() {
+        if (!videoMode) return
+        val track = playQueue.getOrNull(index) ?: return
+        if (LocalLibrary.isLocal(track.id)) return
+        if (player.mediaItemCount > 0) {
+            resumeMs = player.currentPosition.coerceAtLeast(0L)
+            resumeTrackId = track.id
+        }
+        resolveAndPlay()
+    }
+
+    /** Play the video of a remote song, with its own audio when it has none. */
+    private fun playVideo(track: Track, video: VideoStream) {
+        val artwork = track.thumbs
+            .maxByOrNull { it.width.toLong() * it.height.toLong() }
+            ?.url
+        val metadata = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artists.joinToString(", ") { it.name })
+            .setArtworkUri(artwork?.let(Uri::parse))
+            .build()
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(video.userAgent)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
+        val videoItem = MediaItem.Builder()
+            .setUri(Uri.parse(video.url))
+            .setMediaId(track.id)
+            .setMediaMetadata(metadata)
+            .build()
+        val videoSource = ProgressiveMediaSource.Factory(http).createMediaSource(videoItem)
+        val source = if (video.audioUrl != null) {
+            val audioItem = MediaItem.Builder()
+                .setUri(Uri.parse(video.audioUrl))
+                .setMediaId(track.id + ":audio")
+                .setMediaMetadata(metadata)
+                .build()
+            MergingMediaSource(
+                videoSource,
+                ProgressiveMediaSource.Factory(http).createMediaSource(audioItem)
+            )
+        } else {
+            videoSource
+        }
+        val durationMs = video.durationMs.toLong().takeIf { it > 0L } ?: state.durationMs
+        videoHeight = video.height.toInt()
+        state = state.copy(
+            loading = false,
+            buffering = true,
+            playing = false,
+            durationMs = durationMs,
+            error = null,
+            videoMode = true,
+            videoHeight = videoHeight
+        )
+        player.setMediaSource(source)
+        player.prepare()
+        val resumeAt = if (resumeTrackId == track.id) resumeMs else 0L
+        resumeMs = 0L
+        resumeTrackId = null
+        if (resumeAt > 0) player.seekTo(resumeAt)
+        val pause = remotePause
+        remotePause = null
+        if (pause == true) {
+            player.playWhenReady = false
+            player.pause()
+        } else {
+            player.play()
+        }
+        publish()
+        maybeAutoplay(track)
+    }
+
     /** Play a song from the phone (MediaStore or a SAF folder). */
     private fun playLocal(track: Track) {
         val uri = LocalLibrary.uriFor(context, track.id)
@@ -508,12 +625,14 @@ class PlaybackManager private constructor(app: Context) {
                     .build()
             )
             .build()
+        videoHeight = 0
         state = state.copy(
             loading = false,
             buffering = true,
             playing = false,
             durationMs = durationMs,
-            error = null
+            error = null,
+            videoHeight = 0
         )
         player.setMediaItem(item)
         player.prepare()
@@ -559,11 +678,13 @@ class PlaybackManager private constructor(app: Context) {
             ProgressiveMediaSource.Factory(http).createMediaSource(item)
         }
         val durationMs = stream.durationMs.toLong().takeIf { it > 0 } ?: state.durationMs
+        videoHeight = 0
         state = state.copy(
             loading = false,
             buffering = true,
             playing = false,
-            durationMs = durationMs
+            durationMs = durationMs,
+            videoHeight = 0
         )
         player.setMediaSource(source)
         player.prepare()
@@ -634,6 +755,15 @@ class PlaybackManager private constructor(app: Context) {
 
     private fun onError(error: PlaybackException) {
         val track = playQueue.getOrNull(index) ?: return
+        if (videoMode && videoHeight > 0 && !LocalLibrary.isLocal(track.id)) {
+            // Video failed: fall back to the song audio at the same spot.
+            resumeMs = player.currentPosition.coerceAtLeast(0L)
+            resumeTrackId = track.id
+            videoMode = false
+            state = state.copy(videoMode = false, videoHeight = 0)
+            resolveAndPlay()
+            return
+        }
         if (LocalLibrary.isLocal(track.id)) {
             state = state.copy(
                 playing = false,
@@ -688,7 +818,9 @@ class PlaybackManager private constructor(app: Context) {
             durationMs = duration,
             volume = player.volume,
             autoplay = autoplay,
-            autoplayIndex = autoStartIndex
+            autoplayIndex = autoStartIndex,
+            videoMode = videoMode,
+            videoHeight = videoHeight
         )
         persist()
     }

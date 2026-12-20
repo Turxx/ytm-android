@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,14 +81,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import com.ytmrs.android.CoreClient
 import com.ytmrs.android.jam.JamManager
 import com.ytmrs.android.lyrics.LockLyricsActivity
 import com.ytmrs.android.lyrics.LyricsCoordinator
 import com.ytmrs.android.lyrics.LyricsStatus
+import com.ytmrs.android.local.LocalLibrary
 import com.ytmrs.android.lyrics.NowPlayingSmoothLine
 import com.ytmrs.android.playback.PlaybackManager
 import com.ytmrs.android.playback.RepeatMode
+import com.ytmrs.android.playback.VideoPrefs
+import com.ytmrs.android.playback.VideoQuality
 import com.ytmrs.core.Rating
 import com.ytmrs.core.Track
 import kotlinx.coroutines.launch
@@ -238,6 +246,7 @@ fun MiniPlayer(playback: PlaybackManager, onExpand: () -> Unit) {
 }
 
 /** Full-screen now playing view with seek, shuffle, repeat, rating and the queue. */
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun NowPlayingScreen(
     playback: PlaybackManager,
@@ -259,6 +268,8 @@ fun NowPlayingScreen(
     val lyricSourceIdx by LyricsCoordinator.selectedSource.collectAsState()
     val translatingLyrics by LyricsCoordinator.translating.collectAsState()
     var showSources by remember { mutableStateOf(false) }
+    var showQuality by remember { mutableStateOf(false) }
+    val isRemote = !LocalLibrary.isLocal(track.id)
     var dragging by remember(track.id) { mutableStateOf(false) }
     var dragValue by remember(track.id) { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
@@ -331,13 +342,57 @@ fun NowPlayingScreen(
             }
             Spacer(Modifier.height(12.dp))
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                ThumbImage(
-                    thumbs = track.thumbs,
-                    modifier = Modifier
-                        .fillMaxWidth(0.72f)
-                        .aspectRatio(1f),
-                    minPx = 544
-                )
+                if (state.videoHeight > 0) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                                player = playback.player
+                            }
+                        },
+                        update = { it.player = playback.player },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                } else {
+                    ThumbImage(
+                        thumbs = track.thumbs,
+                        modifier = Modifier
+                            .fillMaxWidth(0.72f)
+                            .aspectRatio(1f),
+                        minPx = 544
+                    )
+                }
+            }
+            if (isRemote) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = state.videoHeight == 0,
+                        onClick = { if (state.videoHeight > 0) playback.toggleVideo() },
+                        label = { Text("Song") }
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    FilterChip(
+                        selected = state.videoHeight > 0,
+                        onClick = { if (state.videoHeight == 0) playback.toggleVideo() },
+                        label = { Text("Video") }
+                    )
+                    if (state.videoHeight > 0) {
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = { showQuality = true }) {
+                            Text("${VideoPrefs.get(context).label} · ${state.videoHeight}p")
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -666,6 +721,45 @@ fun NowPlayingScreen(
 
     if (showJam) {
         ListenTogetherDialog(onDismiss = { showJam = false })
+    }
+
+    if (showQuality) {
+        val pick: (VideoQuality) -> Unit = { quality ->
+            VideoPrefs.set(context, quality)
+            showQuality = false
+            playback.reapplyVideoQuality()
+        }
+        AlertDialog(
+            onDismissRequest = { showQuality = false },
+            title = { Text("Video quality") },
+            text = {
+                Column {
+                    VideoQuality.entries.forEach { quality ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { pick(quality) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = VideoPrefs.get(context) == quality,
+                                onClick = { pick(quality) }
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = quality.label,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQuality = false }) { Text("Close") }
+            }
+        )
     }
 
     if (showSources && lyricSources.size > 1) {

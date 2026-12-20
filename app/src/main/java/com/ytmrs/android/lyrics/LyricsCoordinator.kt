@@ -396,6 +396,7 @@ object LyricsCoordinator {
             shownTrack = title
         }
         LyricsWidget.updateAll(ctx, shownLine, shownTrack)
+        com.ytmrs.android.playback.NowPlayingWidget.updateAll(ctx)
     }
 
     /** Language choices for translation, with codes Google and Unison accept. */

@@ -326,6 +326,14 @@ impl YtmClient {
             .map_err(Into::into)
     }
 
+    /// A playable video stream for a song or video id. `max_height` limits the
+    /// picture size; 0 picks the best up to 1080p.
+    pub async fn video_stream(&self, video_id: String, max_height: u32) -> Result<VideoStream, CoreError> {
+        crate::player::resolve_video(&self.api, &video_id, max_height)
+            .await
+            .map_err(Into::into)
+    }
+
     /// The next page of an artist's release shelf ("Show more").
     pub async fn artist_releases(
         &self,

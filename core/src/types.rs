@@ -288,3 +288,18 @@ pub struct StreamInfo {
     /// True when `url` is an HLS audio playlist.
     pub hls: bool,
 }
+
+/// A resolved video stream for one song.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct VideoStream {
+    /// A googlevideo video URL (MP4).
+    pub url: String,
+    /// Separate audio URL when the video has no sound; play both together.
+    pub audio_url: Option<String>,
+    /// The User-Agent the requests must send.
+    pub user_agent: String,
+    pub duration_ms: u64,
+    pub itag: u32,
+    /// Video height in pixels (360, 720 and so on).
+    pub height: u32,
+}

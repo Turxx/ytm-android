@@ -29,6 +29,7 @@ import com.ytmrs.android.MainActivity
 import com.ytmrs.android.R
 import com.ytmrs.android.lyrics.LockLyricsActivity
 import com.ytmrs.android.lyrics.LyricsCoordinator
+import com.ytmrs.core.Rating
 import com.ytmrs.core.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -149,8 +150,38 @@ class PlaybackService : MediaSessionService() {
                 manager?.clearQueue()
                 return START_STICKY
             }
+            ACTION_WIDGET_PREVIOUS -> {
+                manager?.skipPrevious()
+                return START_STICKY
+            }
+            ACTION_WIDGET_NEXT -> {
+                manager?.skipNext()
+                return START_STICKY
+            }
+            ACTION_FAVORITE -> {
+                scope.launch { toggleFavorite() }
+                return START_STICKY
+            }
         }
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    /** Widget star: toggle the like of the current song (signed in only). */
+    private suspend fun toggleFavorite() {
+        val playback = manager ?: return
+        val track = playback.state.current ?: return
+        runCatching {
+            val current = CoreClient.io { rating(track.id) }
+            val liked = current != Rating.LIKE
+            if (liked) {
+                CoreClient.io { like(track.id, true) }
+            } else {
+                CoreClient.io { like(track.id, false) }
+            }
+            CoreClient.persistSession()
+            NowPlayingWidget.setFavorite(track.id, liked)
+        }
+        NowPlayingWidget.updateAll(applicationContext)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -209,6 +240,7 @@ class PlaybackService : MediaSessionService() {
                 // Ignore.
             }
             stopForeground(STOP_FOREGROUND_REMOVE)
+            NowPlayingWidget.updateAll(this)
             return
         }
         val artwork = track.thumbs
@@ -230,6 +262,7 @@ class PlaybackService : MediaSessionService() {
                 // Notification permission was not granted.
             }
         }
+        NowPlayingWidget.updateAll(this)
     }
 
     private fun loadArtwork(url: String?) {
@@ -316,8 +349,11 @@ class PlaybackService : MediaSessionService() {
         private const val CHANNEL_ID = "ytm_playback_v2"
         private const val NOTIFY_ID = 1001
         private const val ACTION_PREVIOUS = "com.ytmrs.android.action.PREVIOUS"
-        private const val ACTION_TOGGLE = "com.ytmrs.android.action.TOGGLE"
+        const val ACTION_TOGGLE = "com.ytmrs.android.action.TOGGLE"
         private const val ACTION_NEXT = "com.ytmrs.android.action.NEXT"
         private const val ACTION_STOP = "com.ytmrs.android.action.STOP"
+        const val ACTION_FAVORITE = "com.ytmrs.android.action.FAVORITE"
+        const val ACTION_WIDGET_PREVIOUS = "com.ytmrs.android.action.WIDGET_PREVIOUS"
+        const val ACTION_WIDGET_NEXT = "com.ytmrs.android.action.WIDGET_NEXT"
     }
 }

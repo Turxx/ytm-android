@@ -79,6 +79,7 @@ fun SettingsScreen(homeVm: HomeViewModel) {
     val translating by LyricsCoordinator.translating.collectAsState()
     val jam by JamManager.state.collectAsState()
     var showJam by remember { mutableStateOf(false) }
+    var showImport by remember { mutableStateOf(false) }
     var showBatteryHelp by remember { mutableStateOf(false) }
     var showOemTips by remember { mutableStateOf(false) }
     val playback = remember { PlaybackManager.get(context) }
@@ -416,10 +417,32 @@ fun SettingsScreen(homeVm: HomeViewModel) {
                 }
             }
         }
+
+        // Spotify playlist import.
+        item {
+            SettingsSection("SPOTIFY IMPORT") {
+                Text(
+                    text = "Import a playlist from an Exportify CSV file or a pasted \"Artist - Title\" list. Songs are matched on YouTube Music.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { showImport = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Import a playlist")
+                }
+            }
+        }
     }
 
     if (showJam) {
         ListenTogetherDialog(onDismiss = { showJam = false })
+    }
+
+    if (showImport) {
+        PlaylistImportDialog(playback = playback, onDismiss = { showImport = false })
     }
 
     if (showBatteryHelp) {

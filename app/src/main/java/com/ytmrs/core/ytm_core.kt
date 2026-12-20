@@ -775,6 +775,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -847,6 +849,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ytm_core_fn_method_ytmclient_stream_hls(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,
     ): Long
     fun uniffi_ytm_core_fn_method_ytmclient_suggestions(`ptr`: Pointer,`input`: RustBuffer.ByValue,
+    ): Long
+    fun uniffi_ytm_core_fn_method_ytmclient_video_stream(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,`maxHeight`: Int,
     ): Long
     fun uniffi_ytm_core_fn_func_core_info(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1016,6 +1020,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ytm_core_checksum_method_ytmclient_suggestions(
     ): Short
+    fun uniffi_ytm_core_checksum_method_ytmclient_video_stream(
+    ): Short
     fun uniffi_ytm_core_checksum_constructor_ytmclient_new(
     ): Short
     fun ffi_ytm_core_uniffi_contract_version(
@@ -1111,6 +1117,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ytm_core_checksum_method_ytmclient_suggestions() != 41191.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ytm_core_checksum_method_ytmclient_video_stream() != 45865.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ytm_core_checksum_constructor_ytmclient_new() != 23313.toShort()) {
@@ -1502,7 +1511,6 @@ private fun UniffiCleaner.Companion.create(): UniffiCleaner =
         UniffiJnaCleaner()
     }
 
-@android.annotation.SuppressLint("NewApi")
 private class JavaLangRefCleaner : UniffiCleaner {
     val cleaner = java.lang.ref.Cleaner.create()
 
@@ -1510,7 +1518,6 @@ private class JavaLangRefCleaner : UniffiCleaner {
         JavaLangRefCleanable(cleaner.register(value, cleanUpTask))
 }
 
-@android.annotation.SuppressLint("NewApi")
 private class JavaLangRefCleanable(
     val cleanable: java.lang.ref.Cleaner.Cleanable
 ) : UniffiCleaner.Cleanable {
@@ -1645,6 +1652,12 @@ public interface YtmClientInterface {
      * Search terms and likely hits for `input`.
      */
     suspend fun `suggestions`(`input`: kotlin.String): Suggestions
+    
+    /**
+     * A playable video stream for a song or video id. `max_height` limits the
+     * picture size; 0 picks the best up to 1080p.
+     */
+    suspend fun `videoStream`(`videoId`: kotlin.String, `maxHeight`: kotlin.UInt): VideoStream
     
     companion object
 }
@@ -2293,6 +2306,31 @@ open class YtmClient: Disposable, AutoCloseable, YtmClientInterface {
         { future -> UniffiLib.INSTANCE.ffi_ytm_core_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeSuggestions.lift(it) },
+        // Error FFI converter
+        CoreException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * A playable video stream for a song or video id. `max_height` limits the
+     * picture size; 0 picks the best up to 1080p.
+     */
+    @Throws(CoreException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `videoStream`(`videoId`: kotlin.String, `maxHeight`: kotlin.UInt) : VideoStream {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_ytm_core_fn_method_ytmclient_video_stream(
+                thisPtr,
+                FfiConverterString.lower(`videoId`),FfiConverterUInt.lower(`maxHeight`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ytm_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_ytm_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_ytm_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeVideoStream.lift(it) },
         // Error FFI converter
         CoreException.ErrorHandler,
     )
@@ -3228,6 +3266,69 @@ public object FfiConverterTypeTrack: FfiConverterRustBuffer<Track> {
             FfiConverterBoolean.write(value.`musicVideo`, buf)
             FfiConverterBoolean.write(value.`video`, buf)
             FfiConverterBoolean.write(value.`explicit`, buf)
+    }
+}
+
+
+
+/**
+ * A resolved video stream for one song.
+ */
+data class VideoStream (
+    /**
+     * A googlevideo video URL (MP4).
+     */
+    var `url`: kotlin.String, 
+    /**
+     * Separate audio URL when the video has no sound; play both together.
+     */
+    var `audioUrl`: kotlin.String?, 
+    /**
+     * The User-Agent the requests must send.
+     */
+    var `userAgent`: kotlin.String, 
+    var `durationMs`: kotlin.ULong, 
+    var `itag`: kotlin.UInt, 
+    /**
+     * Video height in pixels (360, 720 and so on).
+     */
+    var `height`: kotlin.UInt
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeVideoStream: FfiConverterRustBuffer<VideoStream> {
+    override fun read(buf: ByteBuffer): VideoStream {
+        return VideoStream(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: VideoStream) = (
+            FfiConverterString.allocationSize(value.`url`) +
+            FfiConverterOptionalString.allocationSize(value.`audioUrl`) +
+            FfiConverterString.allocationSize(value.`userAgent`) +
+            FfiConverterULong.allocationSize(value.`durationMs`) +
+            FfiConverterUInt.allocationSize(value.`itag`) +
+            FfiConverterUInt.allocationSize(value.`height`)
+    )
+
+    override fun write(value: VideoStream, buf: ByteBuffer) {
+            FfiConverterString.write(value.`url`, buf)
+            FfiConverterOptionalString.write(value.`audioUrl`, buf)
+            FfiConverterString.write(value.`userAgent`, buf)
+            FfiConverterULong.write(value.`durationMs`, buf)
+            FfiConverterUInt.write(value.`itag`, buf)
+            FfiConverterUInt.write(value.`height`, buf)
     }
 }
 

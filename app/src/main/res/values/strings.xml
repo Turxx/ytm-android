@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ytm-android</string>
+    <string name="now_playing_widget_desc">Album art, controls and live lyrics</string>
 </resources>
