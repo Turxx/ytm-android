@@ -144,7 +144,19 @@ pub async fn resolve_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
                 "This song is not available ({e}; iOS Producer: {ios})"
             )),
         },
-        Err(e) => Err(e),
+        // Any other refusal from visionOS (for example an HTTP 400 when the
+        // request was signed in) also gets the other clients as a fallback.
+        Err(e) => {
+            if let Ok(s) = ios_producer_stream(api, video_id).await {
+                crate::log(&format!("{video_id}: visionOS said {e}; iOS Producer plays it"));
+                return Ok(s);
+            }
+            if let Ok(s) = android_stream(api, video_id).await {
+                crate::log(&format!("{video_id}: visionOS said {e}; Android plays it"));
+                return Ok(s);
+            }
+            Err(e)
+        }
     }
 }
 
@@ -153,18 +165,7 @@ pub async fn resolve_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
 /// AAC/Opus audio stream) with a height up to `max_height` pixels; 0 means
 /// up to 1080p.
 pub async fn resolve_video(api: &Api, video_id: &str, max_height: u32) -> Result<VideoStream> {
-    let vd = api.visitor_data(false).await;
-    let resp = match player(api, video_id, &vd, &VISIONOS).await {
-        Ok(r) => r,
-        Err(e) if needs_account(&e) && !is_bot_check(&e) => return Err(e),
-        Err(e) => {
-            crate::log(&format!(
-                "visionOS player (video): {e}; retrying with new visitor data"
-            ));
-            let vd = api.visitor_data(true).await;
-            player(api, video_id, &vd, &VISIONOS).await?
-        }
-    };
+    let resp = visionos_response(api, video_id, &VISIONOS).await?;
     let empty: Vec<Value> = Vec::new();
     let muxed = resp["streamingData"]["formats"]
         .as_array()
@@ -240,18 +241,7 @@ pub async fn resolve_video(api: &Api, video_id: &str, max_height: u32) -> Result
 /// Resolves the HLS audio playlist (itag 234, AAC-LC) for `video_id`.
 /// Used where visionOS file URLs are cut off at 1 MiB.
 pub async fn hls_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
-    let vd = api.visitor_data(false).await;
-    let resp = match player(api, video_id, &vd, &VISIONOS).await {
-        Ok(r) => r,
-        Err(e) if needs_account(&e) && !is_bot_check(&e) => return Err(e),
-        Err(e) => {
-            crate::log(&format!(
-                "visionOS player (HLS): {e}; retrying with new visitor data"
-            ));
-            let vd = api.visitor_data(true).await;
-            player(api, video_id, &vd, &VISIONOS).await?
-        }
-    };
+    let resp = visionos_response(api, video_id, &VISIONOS).await?;
     let master_url = resp["streamingData"]["hlsManifestUrl"]
         .as_str()
         .ok_or_else(|| anyhow!("no HLS manifest in visionOS player response"))?;
@@ -295,18 +285,7 @@ pub async fn hls_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
 /// Resolves the HLS master manifest for `video_id`: every picture size and
 /// the AAC audio rendition. Used where visionOS file URLs are cut off at 1 MiB.
 pub async fn hls_video(api: &Api, video_id: &str) -> Result<VideoHls> {
-    let vd = api.visitor_data(false).await;
-    let resp = match player(api, video_id, &vd, &VISIONOS).await {
-        Ok(r) => r,
-        Err(e) if needs_account(&e) && !is_bot_check(&e) => return Err(e),
-        Err(e) => {
-            crate::log(&format!(
-                "visionOS player (video HLS): {e}; retrying with new visitor data"
-            ));
-            let vd = api.visitor_data(true).await;
-            player(api, video_id, &vd, &VISIONOS).await?
-        }
-    };
+    let resp = visionos_response(api, video_id, &VISIONOS).await?;
     let url = resp["streamingData"]["hlsManifestUrl"]
         .as_str()
         .ok_or_else(|| anyhow!("no HLS manifest in visionOS player response"))?;
@@ -326,22 +305,40 @@ pub async fn hls_video(api: &Api, video_id: &str) -> Result<VideoHls> {
     })
 }
 
+/// The visionOS player response for `video_id`. A stale or flagged visitor ID
+/// is the usual cause of a refusal, so retry once with a fresh visitor ID;
+/// on a bot check, try the signed-in account first when there is one.
+async fn visionos_response(api: &Api, video_id: &str, client: &Client) -> Result<Value> {
+    let vd = api.visitor_data(false).await;
+    match player(api, video_id, &vd, client).await {
+        Ok(r) => Ok(r),
+        Err(e) if needs_account(&e) && !is_bot_check(&e) => Err(e),
+        Err(e) => {
+            if is_bot_check(&e) && api.signed_in() {
+                crate::log(&format!(
+                    "visionOS player: {e}; retrying with the signed-in account"
+                ));
+                if let Ok(r) = player_signed(api, video_id, client).await {
+                    return Ok(r);
+                }
+            }
+            crate::log(&format!(
+                "visionOS player: {e}; retrying with new visitor data"
+            ));
+            let vd = api.visitor_data(true).await;
+            player(api, video_id, &vd, client).await
+        }
+    }
+}
+
 async fn visionos_stream(
     api: &Api,
     video_id: &str,
-    vd: &str,
+    _vd: &str,
     want: Want,
 ) -> Result<StreamInfo> {
-    match player_stream(api, video_id, vd, &VISIONOS, want).await {
-        Ok(s) => Ok(s),
-        Err(e) if needs_account(&e) && !is_bot_check(&e) => Err(e),
-        Err(e) => {
-            // A stale or flagged visitor ID is the usual cause; retry once fresh.
-            crate::log(&format!("visionOS player: {e}; retrying with new visitor data"));
-            let vd = api.visitor_data(true).await;
-            player_stream(api, video_id, &vd, &VISIONOS, want).await
-        }
-    }
+    let resp = visionos_response(api, video_id, &VISIONOS).await?;
+    stream_from_response(&resp, &VISIONOS, want)
 }
 
 async fn ios_producer_stream(api: &Api, video_id: &str) -> Result<StreamInfo> {
@@ -362,6 +359,14 @@ async fn player_stream(
     want: Want,
 ) -> Result<StreamInfo> {
     let resp = player(api, video_id, visitor_data, client).await?;
+    stream_from_response(&resp, client, want)
+}
+
+fn stream_from_response(
+    resp: &Value,
+    client: &Client,
+    want: Want,
+) -> Result<StreamInfo> {
     let formats = resp["streamingData"]["adaptiveFormats"]
         .as_array()
         .map(Vec::as_slice)
@@ -385,7 +390,7 @@ async fn player_stream(
                     .as_str()
                     .and_then(|d| d.parse().ok())
                     .unwrap_or(0),
-                loudness_db: loudness(&resp, f),
+                loudness_db: loudness(resp, f),
                 opus: *itag == 251,
                 itag: *itag as u32,
                 bitrate: bitrate(f),
@@ -401,9 +406,24 @@ async fn player(
     visitor_data: &str,
     client: &Client,
 ) -> Result<Value> {
-    // Use the signed-in account when there is one. YouTube's bot check often
-    // clears for signed-in requests, and signed-out ones can be refused.
+    player_with(api, video_id, visitor_data, client, None).await
+}
+
+/// Player request with the signed-in account's cookie and SAPISIDHASH
+/// authorization. Only used as a fallback when YouTube asks for a sign-in
+/// check, because the anonymous clients are what normally play streams.
+async fn player_signed(api: &Api, video_id: &str, client: &Client) -> Result<Value> {
     let auth = api.player_session("https://www.youtube.com");
+    player_with(api, video_id, "", client, auth).await
+}
+
+async fn player_with(
+    api: &Api,
+    video_id: &str,
+    visitor_data: &str,
+    client: &Client,
+    auth: Option<(String, String, u32, Option<String>)>,
+) -> Result<Value> {
     let signed_visitor = auth
         .as_ref()
         .and_then(|(_, _, _, v)| v.as_deref())

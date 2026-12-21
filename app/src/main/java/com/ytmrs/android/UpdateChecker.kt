@@ -23,6 +23,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
 
 /**
@@ -33,6 +34,10 @@ import java.util.concurrent.TimeUnit
 object UpdateChecker {
     private const val TAG = "YtmUpdate"
     private const val API_URL = "https://api.github.com/repos/Turxx/ytm-android/releases/latest"
+    private const val RELEASES_LATEST = "https://github.com/Turxx/ytm-android/releases/latest"
+    private const val DOWNLOAD_BASE = "https://github.com/Turxx/ytm-android/releases/download"
+    private const val LATEST_APK = "https://github.com/Turxx/ytm-android/releases/latest/download/ytm-android.apk"
+    private const val ASSET_NAME = "ytm-android.apk"
     private const val TIMEOUT_SEC = 15L
 
     data class UpdateInfo(
@@ -60,6 +65,14 @@ object UpdateChecker {
         .readTimeout(TIMEOUT_SEC, TimeUnit.SECONDS)
         .build()
 
+    /** Does not follow redirects, so the latest release tag can be read from Location. */
+    private val redirectClient = OkHttpClient.Builder()
+        .connectTimeout(TIMEOUT_SEC, TimeUnit.SECONDS)
+        .readTimeout(TIMEOUT_SEC, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _downloadState = MutableStateFlow<DownloadState>(DownloadState.Idle)
@@ -76,7 +89,56 @@ object UpdateChecker {
 
     /** Checks GitHub releases and returns available, up to date or error. */
     suspend fun checkStatus(): CheckStatus = withContext(Dispatchers.IO) {
-        try {
+        // The GitHub API allows only 60 calls per hour per IP address, and many
+        // mobile networks share one address. Read the latest tag from the
+        // release page redirect first; use the API only as a fallback.
+        val pageResult = runCatching { checkViaReleasePage() }.getOrNull()
+        if (pageResult is CheckStatus.Available || pageResult is CheckStatus.UpToDate) {
+            return@withContext pageResult
+        }
+        val apiResult = runCatching { checkViaApi() }.getOrNull()
+        if (apiResult is CheckStatus.Available || apiResult is CheckStatus.UpToDate) {
+            return@withContext apiResult
+        }
+        (apiResult as? CheckStatus.Error)?.let { return@withContext it }
+        pageResult as? CheckStatus.Error ?: CheckStatus.Error("Could not check for updates")
+    }
+
+    /** Latest release tag from the redirect of the releases/latest page. */
+    private fun checkViaReleasePage(): CheckStatus {
+        val request = Request.Builder()
+            .url(RELEASES_LATEST)
+            .header("User-Agent", "ytm-android/${BuildConfig.VERSION_NAME}")
+            .build()
+        redirectClient.newCall(request).execute().use { resp ->
+            val location = resp.header("Location")
+            if (location.isNullOrBlank()) {
+                return CheckStatus.Error("Could not check for updates (HTTP ${resp.code})")
+            }
+            val marker = "/releases/tag/"
+            val at = location.indexOf(marker)
+            if (at < 0) return CheckStatus.Error("No release version was found")
+            val rawTag = URLDecoder.decode(
+                location.substring(at + marker.length).substringBefore('?'),
+                "UTF-8"
+            ).trim()
+            if (rawTag.isEmpty()) return CheckStatus.Error("No release version was found")
+            val tag = rawTag.removePrefix("v").removePrefix("V")
+            val current = BuildConfig.VERSION_NAME.trim()
+            if (!isNewer(tag, current)) return CheckStatus.UpToDate
+            return CheckStatus.Available(
+                UpdateInfo(
+                    version = tag,
+                    downloadUrl = "$DOWNLOAD_BASE/$rawTag/$ASSET_NAME",
+                    releaseNotes = "See the release page on GitHub for what is new."
+                )
+            )
+        }
+    }
+
+    /** Fallback: read the latest release from the GitHub API. */
+    private fun checkViaApi(): CheckStatus {
+        return try {
             val request = Request.Builder()
                 .url(API_URL)
                 .header("Accept", "application/vnd.github+json")
@@ -86,16 +148,19 @@ object UpdateChecker {
             response.use { resp ->
                 if (!resp.isSuccessful) {
                     Log.w(TAG, "update check failed: HTTP ${resp.code}")
-                    return@withContext CheckStatus.Error("Could not check for updates (HTTP ${resp.code})")
+                    if (resp.code == 403 || resp.code == 429) {
+                        return CheckStatus.Error("GitHub is busy right now. Try again later.")
+                    }
+                    return CheckStatus.Error("Could not check for updates (HTTP ${resp.code})")
                 }
                 val body = resp.body?.string()
-                if (body == null) return@withContext CheckStatus.Error("The update server sent an empty reply")
+                if (body == null) return CheckStatus.Error("The update server sent an empty reply")
                 val json = JSONObject(body)
                 val tag = json.optString("tag_name").trim().removePrefix("v").removePrefix("V")
-                if (tag.isEmpty()) return@withContext CheckStatus.Error("No release version was found")
+                if (tag.isEmpty()) return CheckStatus.Error("No release version was found")
 
                 val current = BuildConfig.VERSION_NAME.trim()
-                if (!isNewer(tag, current)) return@withContext CheckStatus.UpToDate
+                if (!isNewer(tag, current)) return CheckStatus.UpToDate
 
                 val assets = json.optJSONArray("assets")
                 var downloadUrl = ""
@@ -113,7 +178,7 @@ object UpdateChecker {
                     downloadUrl = json.optString("html_url")
                 }
                 if (downloadUrl.isEmpty()) {
-                    return@withContext CheckStatus.Error("No download link was found for the update")
+                    return CheckStatus.Error("No download link was found for the update")
                 }
 
                 CheckStatus.Available(
@@ -136,40 +201,52 @@ object UpdateChecker {
         scope.launch {
             withContext(Dispatchers.IO) {
                 try {
-                    val request = Request.Builder().url(info.downloadUrl).build()
-                    val response = client.newCall(request).execute()
-                    response.use { resp ->
-                        if (!resp.isSuccessful) {
-                            _downloadState.value = DownloadState.Error("Download failed: HTTP ${resp.code}")
-                            return@withContext
-                        }
-                        val body = resp.body
-                        if (body == null) {
-                            _downloadState.value = DownloadState.Error("Empty response")
-                            return@withContext
-                        }
-                        val total = body.contentLength()
-                        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-                        // Remove older downloaded APKs.
-                        dir.listFiles()?.forEach { it.delete() }
-                        val file = File(dir, "ytm-android-${info.version}.apk")
-                        body.byteStream().use { input ->
-                            FileOutputStream(file).use { out ->
-                                val buffer = ByteArray(8192)
-                                var downloaded = 0L
-                                while (true) {
-                                    val read = input.read(buffer)
-                                    if (read == -1) break
-                                    out.write(buffer, 0, read)
-                                    downloaded += read
-                                    val progress = if (total > 0) downloaded.toFloat() / total.toFloat() else -1f
-                                    _downloadState.value = DownloadState.Downloading(progress)
-                                }
-                                out.flush()
+                    val urls = listOf(info.downloadUrl, LATEST_APK).distinct()
+                    var lastCode = 0
+                    for (url in urls) {
+                        val request = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "ytm-android/${BuildConfig.VERSION_NAME}")
+                            .header("Accept", "application/octet-stream")
+                            .build()
+                        val response = client.newCall(request).execute()
+                        val done = response.use { resp ->
+                            if (!resp.isSuccessful) {
+                                lastCode = resp.code
+                                Log.w(TAG, "download $url failed: HTTP ${resp.code}")
+                                return@use false
                             }
+                            val body = resp.body
+                            if (body == null) {
+                                _downloadState.value = DownloadState.Error("Empty response")
+                                return@use true
+                            }
+                            val total = body.contentLength()
+                            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+                            // Remove older downloaded APKs.
+                            dir.listFiles()?.forEach { it.delete() }
+                            val file = File(dir, "ytm-android-${info.version}.apk")
+                            body.byteStream().use { input ->
+                                FileOutputStream(file).use { out ->
+                                    val buffer = ByteArray(8192)
+                                    var downloaded = 0L
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        out.write(buffer, 0, read)
+                                        downloaded += read
+                                        val progress = if (total > 0) downloaded.toFloat() / total.toFloat() else -1f
+                                        _downloadState.value = DownloadState.Downloading(progress)
+                                    }
+                                    out.flush()
+                                }
+                            }
+                            _downloadState.value = DownloadState.Ready(file)
+                            true
                         }
-                        _downloadState.value = DownloadState.Ready(file)
+                        if (done) return@withContext
                     }
+                    _downloadState.value = DownloadState.Error("Download failed: HTTP $lastCode")
                 } catch (e: Exception) {
                     Log.w(TAG, "download error: ${e.message}")
                     _downloadState.value = DownloadState.Error(e.message ?: "Download failed")
