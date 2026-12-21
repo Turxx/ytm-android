@@ -8,492 +8,347 @@ import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import com.ytmrs.android.BuildConfig
 import com.ytmrs.android.HomeRegions
-import com.ytmrs.android.jam.JamManager
-import com.ytmrs.android.playback.AutoplayPrefs
-import com.ytmrs.android.playback.PlaybackManager
-import com.ytmrs.android.lyrics.LockLyricsActivity
 import com.ytmrs.android.UpdateChecker
-import kotlinx.coroutines.launch
 import com.ytmrs.android.lyrics.LyricsBackdrop
 import com.ytmrs.android.lyrics.LyricsCoordinator
+import com.ytmrs.android.lyrics.LyricsProvider
 import com.ytmrs.android.lyrics.LyricsStatus
+import com.ytmrs.android.playback.AutoplayPrefs
+import com.ytmrs.android.playback.PlaybackManager
+import com.ytmrs.android.storage.AppStorage
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/**
- * The Settings tab. Holds all lyrics options (translation, backgrounds, sync
- * offset, source picker), the dynamic background switch, lock screen lyrics,
- * Home region and Listen Together.
- */
-@OptIn(ExperimentalLayoutApi::class)
+// Route names for the Settings pages.
+private object SettingsRoute {
+    const val MAIN = "settings_main"
+    const val PLAYBACK = "settings_playback"
+    const val LYRICS = "settings_lyrics"
+    const val APPEARANCE = "settings_appearance"
+    const val HOME_IMPORT = "settings_home_import"
+    const val ABOUT = "settings_about"
+    const val LYRICS_SOURCE = "settings_lyrics_source"
+    const val IMPORT = "settings_import"
+}
+
+/** Settings tab: a flat list of pages, each opened with its own back arrow. */
 @Composable
 fun SettingsScreen(homeVm: HomeViewModel) {
+    val nav = rememberNavController()
+    NavHost(navController = nav, startDestination = SettingsRoute.MAIN) {
+        composable(SettingsRoute.MAIN) {
+            SettingsMain(
+                homeVm = homeVm,
+                onOpen = { route -> nav.navigate(route) }
+            )
+        }
+        composable(SettingsRoute.PLAYBACK) {
+            PlaybackSettingsPage(onBack = { nav.popBackStack() })
+        }
+        composable(SettingsRoute.LYRICS) {
+            LyricsSettingsPage(
+                onBack = { nav.popBackStack() },
+                onOpenSource = { nav.navigate(SettingsRoute.LYRICS_SOURCE) }
+            )
+        }
+        composable(SettingsRoute.APPEARANCE) {
+            AppearanceSettingsPage(onBack = { nav.popBackStack() })
+        }
+        composable(SettingsRoute.HOME_IMPORT) {
+            HomeImportSettingsPage(
+                homeVm = homeVm,
+                onBack = { nav.popBackStack() },
+                onOpenImport = { nav.navigate(SettingsRoute.IMPORT) }
+            )
+        }
+        composable(SettingsRoute.ABOUT) {
+            AboutSettingsPage(onBack = { nav.popBackStack() })
+        }
+        composable(SettingsRoute.LYRICS_SOURCE) {
+            LyricsSourceSettingsPage(onBack = { nav.popBackStack() })
+        }
+        composable(SettingsRoute.IMPORT) {
+            val context = LocalContext.current
+            val playback = remember { PlaybackManager.get(context) }
+            ImportPlaylistScreen(
+                playback = playback,
+                onBack = { nav.popBackStack() }
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------------ main screen
+
+@Composable
+private fun SettingsMain(homeVm: HomeViewModel, onOpen: (String) -> Unit) {
     val context = LocalContext.current
-    var dynamicOn by remember { mutableStateOf(DynamicBackgroundPrefs.enabled(context)) }
+    val playback = remember { PlaybackManager.get(context) }
+    val playbackState = playback.state
+    var autoplayWindow by remember { mutableIntStateOf(AutoplayPrefs.window(context)) }
+    val dynamicOn = remember { mutableStateOf(DynamicBackgroundPrefs.enabled(context)) }
     val autoLock by LyricsCoordinator.autoLock.collectAsState()
     val translateOn by LyricsCoordinator.translateEnabled.collectAsState()
     val translateLang by LyricsCoordinator.translateLanguage.collectAsState()
     val fullBg by LyricsCoordinator.fullBackground.collectAsState()
-    val lockBg by LyricsCoordinator.lockBackground.collectAsState()
-    val offset by LyricsCoordinator.offsetMs.collectAsState()
-    val lyricSources by LyricsCoordinator.sources.collectAsState()
-    val lyricSourceIdx by LyricsCoordinator.selectedSource.collectAsState()
-    val lyricStatus by LyricsCoordinator.status.collectAsState()
-    val translating by LyricsCoordinator.translating.collectAsState()
-    val jam by JamManager.state.collectAsState()
-    var showJam by remember { mutableStateOf(false) }
-    var showImport by remember { mutableStateOf(false) }
+    val backgroundAllowed = rememberBackgroundAllowed()
+    var cacheBytes by remember { mutableLongStateOf(AppStorage.cacheBytes(context)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                cacheBytes = AppStorage.cacheBytes(context)
+                dynamicOn.value = DynamicBackgroundPrefs.enabled(context)
+                autoplayWindow = AutoplayPrefs.window(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val langLabel = LyricsCoordinator.TRANSLATION_LANGUAGES
+        .firstOrNull { it.first == translateLang }?.second ?: translateLang
+
+    SettingsMainContent(
+        playbackSummary = buildString {
+            append("Background ")
+            append(if (backgroundAllowed) "allowed" else "restricted")
+            append(" · Autoplay ")
+            append(if (playbackState.autoplay) "on" else "off")
+            append(" · Skip last $autoplayWindow")
+        },
+        lyricsSummary = "Translation ${if (translateOn) "on ($langLabel)" else "off"} · " +
+            "${fullBg.label} background · Lock screen ${if (autoLock) "on" else "off"}",
+        appearanceSummary = "Dynamic background ${if (dynamicOn.value) "on" else "off"}",
+        homeSummary = "Home region: ${homeVm.region.label} · Import playlists",
+        aboutSummary = "Version ${BuildConfig.VERSION_NAME} · Cache ${AppStorage.formatBytes(cacheBytes)}",
+        onPlayback = { onOpen(SettingsRoute.PLAYBACK) },
+        onLyrics = { onOpen(SettingsRoute.LYRICS) },
+        onAppearance = { onOpen(SettingsRoute.APPEARANCE) },
+        onHomeImport = { onOpen(SettingsRoute.HOME_IMPORT) },
+        onAbout = { onOpen(SettingsRoute.ABOUT) }
+    )
+}
+
+@Composable
+private fun SettingsMainContent(
+    playbackSummary: String,
+    lyricsSummary: String,
+    appearanceSummary: String,
+    homeSummary: String,
+    aboutSummary: String,
+    onPlayback: () -> Unit,
+    onLyrics: () -> Unit,
+    onAppearance: () -> Unit,
+    onHomeImport: () -> Unit,
+    onAbout: () -> Unit
+) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+        Text(
+            text = "Settings",
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 26.sp,
+            fontWeight = FontWeight.Bold,
+            lineHeight = 30.sp,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp)
+        )
+        Column(Modifier.fillMaxWidth()) {
+            NavigationRow(
+                icon = Icons.Rounded.PlayCircle,
+                title = "Playback",
+                summary = playbackSummary,
+                onClick = onPlayback
+            )
+            RowDivider()
+            NavigationRow(
+                icon = Icons.Rounded.Lyrics,
+                title = "Lyrics",
+                summary = lyricsSummary,
+                onClick = onLyrics
+            )
+            RowDivider()
+            NavigationRow(
+                icon = Icons.Rounded.Palette,
+                title = "Appearance",
+                summary = appearanceSummary,
+                onClick = onAppearance
+            )
+            RowDivider()
+            NavigationRow(
+                icon = Icons.Rounded.Home,
+                title = "Home and import",
+                summary = homeSummary,
+                onClick = onHomeImport
+            )
+            RowDivider()
+            NavigationRow(
+                icon = Icons.Rounded.Info,
+                title = "About",
+                summary = aboutSummary,
+                onClick = onAbout
+            )
+            RowDivider()
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun RowDivider() {
+    androidx.compose.material3.HorizontalDivider(
+        color = MaterialTheme.colorScheme.outlineVariant,
+        modifier = Modifier.padding(horizontal = 16.dp)
+    )
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0E0E10)
+@Composable
+private fun SettingsMainPreview() {
+    YtmTheme {
+        SettingsMainContent(
+            playbackSummary = "Background allowed · Autoplay on · Skip last 50",
+            lyricsSummary = "Translation on (English) · Dynamic background · Lock screen on",
+            appearanceSummary = "Dynamic background on",
+            homeSummary = "Home region: Tamil Nadu · Import playlists",
+            aboutSummary = "Version ${BuildConfig.VERSION_NAME} · Cache 12.4 MB",
+            onPlayback = {},
+            onLyrics = {},
+            onAppearance = {},
+            onHomeImport = {},
+            onAbout = {}
+        )
+    }
+}
+
+// ------------------------------------------------------------------ playback page
+
+@Composable
+private fun PlaybackSettingsPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val playback = remember { PlaybackManager.get(context) }
+    val state = playback.state
+    val backgroundAllowed = rememberBackgroundAllowed()
     var showBatteryHelp by remember { mutableStateOf(false) }
     var showOemTips by remember { mutableStateOf(false) }
-    val playback = remember { PlaybackManager.get(context) }
-    val playbackState = playback.state
     var autoplayWindow by remember { mutableIntStateOf(AutoplayPrefs.window(context)) }
-    val scope = rememberCoroutineScope()
-    var checkingUpdate by remember { mutableStateOf(false) }
-    var updateInfo by remember { mutableStateOf<UpdateChecker.UpdateInfo?>(null) }
-    var updateMessage by remember { mutableStateOf<String?>(null) }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item {
-            Text(
-                text = "Settings",
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 2.dp)
-            )
-        }
-
-        // Home region.
-        item {
-            SettingsSection("HOME REGION") {
-                Text(
-                    text = "The Home tab shows songs from this region.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp
-                )
-                Spacer(Modifier.height(6.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(0.dp)
-                ) {
-                    for (region in HomeRegions.REGIONS) {
-                        FilterChip(
-                            selected = homeVm.region.id == region.id,
-                            onClick = { homeVm.selectRegion(region) },
-                            label = { Text(region.label, fontSize = 12.sp) }
-                        )
+    SettingsPage(title = "Playback", onBack = onBack) {
+        SettingsGroup("Background playback") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clickable {
+                        if (backgroundAllowed) openAppSettings(context) else showBatteryHelp = true
                     }
-                }
-            }
-        }
-
-        // Dynamic background.
-        item {
-            SettingsSection("APPEARANCE") {
-                SwitchRow(
-                    title = "Dynamic background",
-                    subtitle = "Blurred, slowly moving album cover behind the app.",
-                    checked = dynamicOn,
-                    onChange = {
-                        dynamicOn = it
-                        DynamicBackgroundPrefs.set(context, it)
-                    }
-                )
-            }
-        }
-
-        // Lock screen lyrics.
-        item {
-            SettingsSection("LOCK SCREEN LYRICS") {
-                SwitchRow(
-                    title = "Show lyrics on the lock screen",
-                    subtitle = "Lyrics follow the song on the lock screen. Needs the overlay permission.",
-                    checked = autoLock,
-                    onChange = { on ->
-                        LyricsCoordinator.setAutoLock(context, on)
-                        if (on && !Settings.canDrawOverlays(context)) {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(
-                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                        Uri.parse("package:${context.packageName}")
-                                    )
-                                )
-                            }
-                        }
-                    }
-                )
-                Spacer(Modifier.height(6.dp))
-                Button(
-                    onClick = { LockLyricsActivity.start(context) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Open full-screen lyrics")
-                }
-            }
-        }
-
-        // Lyrics translation.
-        item {
-            SettingsSection("LYRICS TRANSLATION") {
-                SwitchRow(
-                    title = "Translate lyrics",
-                    subtitle = "Shows a translation under each line. Shipped translations stay on.",
-                    checked = translateOn,
-                    onChange = { LyricsCoordinator.setTranslateEnabled(context, it) }
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Translate to",
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Spacer(Modifier.height(4.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(0.dp)
-                ) {
-                    for ((code, label) in LyricsCoordinator.TRANSLATION_LANGUAGES) {
-                        FilterChip(
-                            selected = translateLang == code,
-                            onClick = { LyricsCoordinator.setTranslateLanguage(context, code) },
-                            label = { Text(label, fontSize = 12.sp) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Lyrics backgrounds.
-        item {
-            SettingsSection("LYRICS BACKGROUND") {
-                BackdropPicker(
-                    title = "Full-screen lyrics",
-                    selected = fullBg,
-                    onSelect = { LyricsCoordinator.setFullBackground(context, it) }
-                )
-                Spacer(Modifier.height(10.dp))
-                BackdropPicker(
-                    title = "Lock screen lyrics",
-                    selected = lockBg,
-                    onSelect = { LyricsCoordinator.setLockBackground(context, it) }
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Dynamic moves the blurred album cover. Album cover shows the cover in full. Nothing keeps a plain dark background.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.sp
-                )
-            }
-        }
-
-        // Lyrics sync offset.
-        item {
-            SettingsSection("LYRICS SYNC") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
                     Text(
-                        text = "Lyrics timing offset",
-                        modifier = Modifier.weight(1f),
+                        text = "Background playback",
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 20.sp
                     )
                     Text(
-                        text = when {
-                            offset > 0 -> "+$offset ms"
-                            else -> "$offset ms"
+                        text = if (backgroundAllowed) {
+                            "Allowed. Music keeps playing when the screen is off."
+                        } else {
+                            "Restricted. Tap to turn off battery limits."
                         },
-                        color = MaterialTheme.colorScheme.primary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Slider(
-                    value = offset.toFloat(),
-                    onValueChange = {
-                        val snapped = (it / 50f).roundToInt() * 50
-                        LyricsCoordinator.setOffsetMs(context, snapped)
-                    },
-                    valueRange = -1500f..1500f,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    text = "Move the slider right to show lyrics later. Move it left to show them earlier.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.sp
-                )
-            }
-        }
-
-        // Lyrics source for the current song.
-        item {
-            SettingsSection("LYRICS SOURCE") {
-                Text(
-                    text = "The app uses the ytm-rs source order and keeps your pick for each song.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp
-                )
-                Spacer(Modifier.height(6.dp))
-                when {
-                    lyricSources.isEmpty() && lyricStatus == LyricsStatus.LOADING -> Row(
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.width(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Searching lyrics…",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp
-                        )
-                    }
-                    lyricSources.isEmpty() -> Text(
-                        text = "Play a song to choose its lyrics source.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
                     )
-                    else -> {
-                        lyricSources.forEachIndexed { i, source ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { LyricsCoordinator.selectSource(i) }
-                                    .padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RadioButton(
-                                    selected = i == lyricSourceIdx,
-                                    onClick = { LyricsCoordinator.selectSource(i) }
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = source.name,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Text(
-                                        text = if (source.hasTranslation) {
-                                            "${source.syncLabel} · with translation"
-                                        } else {
-                                            source.syncLabel
-                                        },
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                            }
-                        }
-                        if (translating) {
-                            Text(
-                                text = "Translating lyrics…",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
                 }
-            }
-        }
-
-        // Background playback.
-        item {
-            SettingsSection("PLAYBACK") {
+                Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "Android may stop music to save battery. Turn off battery limits so playback keeps going when the screen is off or the app is closed.",
+                    text = if (backgroundAllowed) "Allowed" else "Restricted",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp
-                )
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { showBatteryHelp = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Allow background playback")
-                }
-                Spacer(Modifier.height(6.dp))
-                TextButton(
-                    onClick = { showOemTips = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Battery tips for your phone")
-                }
-            }
-        }
-
-        // Autoplay.
-        item {
-            SettingsSection("AUTOPLAY") {
-                SwitchRow(
-                    title = "Autoplay similar songs",
-                    subtitle = "Adds similar songs to the queue when it nears the end.",
-                    checked = playbackState.autoplay,
-                    onChange = { playback.toggleAutoplay() }
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Do not repeat songs from the last",
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium
                 )
-                Spacer(Modifier.height(4.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (count in listOf(10, 25, 50, 100)) {
-                        FilterChip(
-                            selected = autoplayWindow == count,
-                            onClick = {
-                                autoplayWindow = count
-                                AutoplayPrefs.setWindow(context, count)
-                            },
-                            label = { Text("$count songs", fontSize = 12.sp) }
-                        )
-                    }
-                }
             }
+            ActionRow(
+                title = "Battery tips for your phone",
+                onClick = { showOemTips = true }
+            )
         }
-
-        // Listen Together.
-        item {
-            SettingsSection("LISTEN TOGETHER") {
-                Text(
-                    text = if (jam.inRoom) {
-                        if (jam.isHost) "You host room ${jam.code}." else "You joined room ${jam.code}."
-                    } else {
-                        "Listen to the same song with friends in a room."
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp
-                )
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { showJam = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(if (jam.inRoom) "Room ${jam.code}" else "Open Listen Together")
+        SettingsGroup("Autoplay") {
+            SwitchRow(
+                title = "Autoplay similar songs",
+                subtitle = "Adds similar songs to the queue when it nears the end.",
+                checked = state.autoplay,
+                onChange = { playback.toggleAutoplay() }
+            )
+            ValueRow(
+                title = "Don't repeat songs from the last",
+                value = "$autoplayWindow songs",
+                options = listOf(10, 25, 50, 100).map {
+                    SettingsOption(it.toString(), "$it songs")
+                },
+                selectedValue = autoplayWindow.toString(),
+                enabled = state.autoplay,
+                onSelect = { value ->
+                    val count = value.toIntOrNull() ?: return@ValueRow
+                    autoplayWindow = count
+                    AutoplayPrefs.setWindow(context, count)
                 }
-            }
+            )
         }
-
-        // Spotify playlist import.
-        item {
-            SettingsSection("SPOTIFY IMPORT") {
-                Text(
-                    text = "Import a playlist from an Exportify CSV file or a pasted \"Artist - Title\" list. For a public Spotify playlist, paste its link in Library > Spotify. Songs are matched on YouTube Music.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp
-                )
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { showImport = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Import a playlist")
-                }
-            }
-        }
-
-        // Updates.
-        item {
-            SettingsSection("UPDATES") {
-                Text(
-                    text = "Current version: ${com.ytmrs.android.BuildConfig.VERSION_NAME}",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp
-                )
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        UpdateChecker.resetDownload()
-                        checkingUpdate = true
-                        scope.launch {
-                            val info = UpdateChecker.check()
-                            checkingUpdate = false
-                            if (info != null) {
-                                updateInfo = info
-                            } else {
-                                updateMessage = "You are on the latest version."
-                            }
-                        }
-                    },
-                    enabled = !checkingUpdate,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (checkingUpdate) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.width(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Checking…")
-                    } else {
-                        Text("Check for updates")
-                    }
-                }
-            }
-        }
-    }
-
-    if (showJam) {
-        ListenTogetherDialog(onDismiss = { showJam = false })
-    }
-
-    if (showImport) {
-        PlaylistImportDialog(playback = playback, onDismiss = { showImport = false })
     }
 
     if (showBatteryHelp) {
@@ -514,127 +369,556 @@ fun SettingsScreen(homeVm: HomeViewModel) {
             }
         )
     }
+    if (showOemTips) {
+        BatteryTipsDialog(onClose = { showOemTips = false })
+    }
+}
 
-    if (updateInfo != null) {
-        val info = updateInfo!!
-        val downloadState by UpdateChecker.downloadState.collectAsState()
-        LaunchedEffect(downloadState) {
-            val ready = downloadState as? UpdateChecker.DownloadState.Ready
-            if (ready != null) {
-                UpdateChecker.install(context, ready.file)
-            }
-        }
-        AlertDialog(
-            onDismissRequest = {
-                if (downloadState !is UpdateChecker.DownloadState.Downloading) {
-                    updateInfo = null
-                    UpdateChecker.resetDownload()
-                }
-            },
-            title = { Text("Update available") },
-            text = {
-                when (downloadState) {
-                    is UpdateChecker.DownloadState.Idle -> Text(
-                        "Version ${info.version} is available. You have ${com.ytmrs.android.BuildConfig.VERSION_NAME}. Download now to update in place; your data is kept."
+@Composable
+private fun BatteryTipsDialog(onClose: () -> Unit) {
+    val context = LocalContext.current
+    val tips = listOf(
+        "Xiaomi, Redmi, POCO" to "Settings > Apps > Manage apps > ytm-android > Battery saver > No restrictions. Turn on Autostart too.",
+        "Oppo, Realme, OnePlus" to "Settings > Battery > Background power consumption > ytm-android > Allow background activity. Allow Auto launch too.",
+        "Vivo, iQOO" to "Settings > Battery > Background power management > ytm-android > Allow. Allow Autostart too.",
+        "Samsung" to "Settings > Battery > Background usage limits > Never sleeping apps > Add ytm-android. Turn off Put unused apps to sleep.",
+        "Other phones" to "Settings > Apps > ytm-android > Battery > Unrestricted."
+    )
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Battery tips") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = "Each phone maker has its own battery settings. If music still stops, check the steps for your phone.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+                for ((maker, step) in tips) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = maker,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
-                    is UpdateChecker.DownloadState.Downloading -> {
-                        val p = (downloadState as UpdateChecker.DownloadState.Downloading).progress
-                        Column {
-                            Text("Downloading update…")
-                            Spacer(Modifier.height(8.dp))
-                            if (p >= 0f) {
-                                androidx.compose.material3.LinearProgressIndicator(
-                                    progress = p,
-                                    modifier = Modifier.fillMaxWidth()
+                    Text(
+                        text = step,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onClose()
+                openAppSettings(context)
+            }) { Text("Open app settings") }
+        },
+        dismissButton = {
+            TextButton(onClick = onClose) { Text("Close") }
+        }
+    )
+}
+
+// ------------------------------------------------------------------ lyrics page
+
+@Composable
+private fun LyricsSettingsPage(
+    onBack: () -> Unit,
+    onOpenSource: () -> Unit
+) {
+    val context = LocalContext.current
+    val autoLock by LyricsCoordinator.autoLock.collectAsState()
+    val translateOn by LyricsCoordinator.translateEnabled.collectAsState()
+    val translateLang by LyricsCoordinator.translateLanguage.collectAsState()
+    val fullBg by LyricsCoordinator.fullBackground.collectAsState()
+    val lockBg by LyricsCoordinator.lockBackground.collectAsState()
+    val offset by LyricsCoordinator.offsetMs.collectAsState()
+    val lyricSources by LyricsCoordinator.sources.collectAsState()
+    val lyricSourceIdx by LyricsCoordinator.selectedSource.collectAsState()
+    val preferredSource by LyricsCoordinator.preferredSource.collectAsState()
+    val lyricStatus by LyricsCoordinator.status.collectAsState()
+    val translating by LyricsCoordinator.translating.collectAsState()
+
+    val languageOptions = remember {
+        LyricsCoordinator.TRANSLATION_LANGUAGES.map { (code, label) -> SettingsOption(code, label) }
+    }
+    val languageLabel = LyricsCoordinator.TRANSLATION_LANGUAGES
+        .firstOrNull { it.first == translateLang }?.second ?: translateLang
+    val backdropOptions = remember {
+        LyricsBackdrop.values().map { SettingsOption(it.id, it.label) }
+    }
+    val currentSource = lyricSources.getOrNull(lyricSourceIdx)
+    val sourceLabel = currentSource?.let { "${it.name} · ${it.syncLabel}" }
+        ?: LyricsProvider.byKey(preferredSource ?: "")?.let { "${it.displayName} · ${it.syncLabel}" }
+        ?: "Default order"
+
+    SettingsPage(title = "Lyrics", onBack = onBack) {
+        SettingsGroup("Display") {
+            ValueRow(
+                title = "Full-screen background",
+                value = fullBg.label,
+                options = backdropOptions,
+                selectedValue = fullBg.id,
+                onSelect = { id ->
+                    LyricsBackdrop.from(id).let { LyricsCoordinator.setFullBackground(context, it) }
+                }
+            )
+            SwitchRow(
+                title = "Lock screen lyrics",
+                subtitle = "Lyrics follow the song on the lock screen. Needs the overlay permission.",
+                checked = autoLock,
+                onChange = { on ->
+                    LyricsCoordinator.setAutoLock(context, on)
+                    if (on && !Settings.canDrawOverlays(context)) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
                                 )
-                                Text("${(p * 100).toInt()}%", fontSize = 12.sp)
-                            } else {
-                                androidx.compose.material3.CircularProgressIndicator()
-                            }
+                            )
                         }
                     }
-                    is UpdateChecker.DownloadState.Ready -> Text("Download complete. Installing…")
-                    is UpdateChecker.DownloadState.Error -> Text(
-                        "Download failed: ${(downloadState as UpdateChecker.DownloadState.Error).message}"
-                    )
                 }
-            },
-            confirmButton = {
-                when (downloadState) {
-                    is UpdateChecker.DownloadState.Idle ->
-                        TextButton(onClick = { UpdateChecker.startDownload(context, info) }) { Text("Download") }
-                    is UpdateChecker.DownloadState.Error ->
-                        TextButton(onClick = { UpdateChecker.startDownload(context, info) }) { Text("Retry") }
-                    else -> { }
-                }
-            },
-            dismissButton = {
-                if (downloadState !is UpdateChecker.DownloadState.Downloading) {
-                    TextButton(onClick = {
-                        updateInfo = null
-                        UpdateChecker.resetDownload()
-                    }) { Text("Later") }
-                }
+            )
+            if (autoLock) {
+                ValueRow(
+                    title = "Lock screen background",
+                    value = lockBg.label,
+                    options = backdropOptions,
+                    selectedValue = lockBg.id,
+                    onSelect = { id ->
+                        LyricsBackdrop.from(id).let { LyricsCoordinator.setLockBackground(context, it) }
+                    }
+                )
             }
-        )
-    }
-    if (updateMessage != null) {
-        AlertDialog(
-            onDismissRequest = { updateMessage = null },
-            title = { Text("Updates") },
-            text = { Text(updateMessage!!) },
-            confirmButton = {
-                TextButton(onClick = { updateMessage = null }) { Text("OK") }
+            SettingsHelper("Dynamic moves the blurred album cover. Album cover shows the cover in full. Nothing keeps a plain dark background.")
+        }
+        SettingsGroup("Translation") {
+            SwitchRow(
+                title = "Translate lyrics",
+                subtitle = "Translations that come with the lyrics always show.",
+                checked = translateOn,
+                onChange = { LyricsCoordinator.setTranslateEnabled(context, it) }
+            )
+            ValueRow(
+                title = "Translate to",
+                value = languageLabel,
+                options = languageOptions,
+                selectedValue = translateLang,
+                searchable = true,
+                sheetTitle = "Translate to",
+                onSelect = { code -> LyricsCoordinator.setTranslateLanguage(context, code) }
+            )
+        }
+        SettingsGroup("Sync and source") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Timing offset",
+                    modifier = Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 20.sp
+                )
+                Text(
+                    text = when {
+                        offset > 0 -> "+$offset ms"
+                        else -> "$offset ms"
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
-        )
+            CenterSlider(
+                value = offset.toFloat(),
+                valueRange = -1500f..1500f,
+                step = 50f,
+                onValueChange = { raw ->
+                    val snapped = (raw / 50f).roundToInt() * 50
+                    LyricsCoordinator.setOffsetMs(context, snapped)
+                },
+                modifier = Modifier.padding(horizontal = 8.dp)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val buttonColors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                )
+                TextButton(
+                    onClick = { LyricsCoordinator.setOffsetMs(context, offset - 50) },
+                    colors = buttonColors
+                ) { Text("-50 ms") }
+                TextButton(
+                    onClick = { LyricsCoordinator.setOffsetMs(context, offset + 50) },
+                    colors = buttonColors
+                ) { Text("+50 ms") }
+                TextButton(
+                    onClick = { LyricsCoordinator.setOffsetMs(context, 0) },
+                    colors = buttonColors
+                ) { Text("Reset") }
+            }
+            SettingsHelper("Move the slider right to show lyrics later. Move it left to show them earlier.")
+            NavigationRow(
+                icon = Icons.Rounded.Lyrics,
+                title = "Lyrics source",
+                summary = sourceLabel,
+                onClick = onOpenSource
+            )
+            SettingsHelper("Pick a preferred source. Your choice for each song is remembered.")
+        }
+        if (translating) {
+            SettingsHelper("Translating lyrics…")
+        }
+        if (lyricStatus == LyricsStatus.LOADING && lyricSources.isEmpty()) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Searching lyrics…",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+            }
+        }
     }
+}
 
-    if (showOemTips) {
-        val tips = listOf(
-            "Xiaomi, Redmi, POCO" to "Settings > Apps > Manage apps > ytm-android > Battery saver > No restrictions. Turn on Autostart too.",
-            "Oppo, Realme, OnePlus" to "Settings > Battery > Background power consumption > ytm-android > Allow background activity. Allow Auto launch too.",
-            "Vivo, iQOO" to "Settings > Battery > Background power management > ytm-android > Allow. Allow Autostart too.",
-            "Samsung" to "Settings > Battery > Background usage limits > Never sleeping apps > Add ytm-android. Turn off Put unused apps to sleep.",
-            "Other phones" to "Settings > Apps > ytm-android > Battery > Unrestricted."
-        )
-        AlertDialog(
-            onDismissRequest = { showOemTips = false },
-            title = { Text("Battery tips") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text(
-                        text = "Each phone maker has its own battery settings. If music still stops, check the steps for your phone.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp
+// ------------------------------------------------------------------ lyrics source page
+
+@Composable
+private fun LyricsSourceSettingsPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val lyricSources by LyricsCoordinator.sources.collectAsState()
+    val lyricSourceIdx by LyricsCoordinator.selectedSource.collectAsState()
+    val preferredSource by LyricsCoordinator.preferredSource.collectAsState()
+    val currentKey = lyricSources.getOrNull(lyricSourceIdx)?.id ?: preferredSource ?: ""
+
+    SettingsPage(title = "Lyrics source", onBack = onBack) {
+        SettingsHelper("Pick a preferred source. Your choice for each song is remembered.")
+        Column(Modifier.fillMaxWidth()) {
+            for (provider in LyricsProvider.values()) {
+                val selected = provider.key == currentKey
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { LyricsCoordinator.setPreferredSource(context, provider.key) }
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = selected,
+                        onClick = { LyricsCoordinator.setPreferredSource(context, provider.key) },
+                        colors = RadioButtonDefaults.colors(
+                            selectedColor = MaterialTheme.colorScheme.primary,
+                            unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     )
-                    for ((maker, step) in tips) {
-                        Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            text = maker,
+                            text = provider.displayName,
                             color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontSize = 15.sp,
+                            lineHeight = 19.sp
                         )
                         Text(
-                            text = step,
+                            text = provider.syncLabel,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 12.sp,
-                            lineHeight = 17.sp
+                            lineHeight = 16.sp
                         )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showOemTips = false
-                    openAppSettings(context)
-                }) { Text("Open app settings") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showOemTips = false }) { Text("Close") }
+                RowDivider()
             }
-        )
+        }
+        if (lyricSources.isEmpty()) {
+            SettingsHelper("Play a song to pick its source. Your pick is saved for that song.")
+        }
     }
+}
+
+// ------------------------------------------------------------------ appearance page
+
+@Composable
+private fun AppearanceSettingsPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var dynamicOn by remember { mutableStateOf(DynamicBackgroundPrefs.enabled(context)) }
+    SettingsPage(title = "Appearance", onBack = onBack) {
+        SettingsGroup("Background") {
+            SwitchRow(
+                title = "Dynamic background",
+                subtitle = "Blurred, slowly moving album cover behind the app.",
+                checked = dynamicOn,
+                onChange = {
+                    dynamicOn = it
+                    DynamicBackgroundPrefs.set(context, it)
+                }
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------------ home and import page
+
+@Composable
+private fun HomeImportSettingsPage(
+    homeVm: HomeViewModel,
+    onBack: () -> Unit,
+    onOpenImport: () -> Unit
+) {
+    val regionOptions = remember {
+        HomeRegions.REGIONS.map { SettingsOption(it.id, it.label) }
+    }
+    SettingsPage(title = "Home and import", onBack = onBack) {
+        SettingsGroup("Home") {
+            ValueRow(
+                title = "Home region",
+                value = homeVm.region.label,
+                subtitle = "The Home tab shows songs from this region.",
+                options = regionOptions,
+                selectedValue = homeVm.region.id,
+                onSelect = { id ->
+                    HomeRegions.REGIONS.firstOrNull { it.id == id }?.let { homeVm.selectRegion(it) }
+                }
+            )
+        }
+        SettingsGroup("Import") {
+            ActionRow(
+                title = "Import playlist",
+                subtitle = "Spotify link, CSV file or a pasted list.",
+                onClick = onOpenImport
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------------ about page
+
+private sealed interface UpdateUiState {
+    data object Idle : UpdateUiState
+    data object Checking : UpdateUiState
+    data object UpToDate : UpdateUiState
+    data class Available(val info: UpdateChecker.UpdateInfo) : UpdateUiState
+    data class Error(val message: String) : UpdateUiState
+}
+
+@Composable
+private fun AboutSettingsPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
+    val downloadState by UpdateChecker.downloadState.collectAsState()
+    var cacheBytes by remember { mutableLongStateOf(AppStorage.cacheBytes(context)) }
+
+    fun checkUpdates() {
+        if (updateState is UpdateUiState.Checking) return
+        updateState = UpdateUiState.Checking
+        scope.launch {
+            updateState = when (val result = UpdateChecker.checkStatus()) {
+                is UpdateChecker.CheckStatus.UpToDate -> UpdateUiState.UpToDate
+                is UpdateChecker.CheckStatus.Available -> UpdateUiState.Available(result.info)
+                is UpdateChecker.CheckStatus.Error -> UpdateUiState.Error(result.message)
+            }
+        }
+    }
+
+    LaunchedEffect(downloadState) {
+        val ready = downloadState as? UpdateChecker.DownloadState.Ready
+        if (ready != null) UpdateChecker.install(context, ready.file)
+    }
+
+    SettingsPage(title = "About", onBack = onBack) {
+        SettingsGroup("About") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Version",
+                    modifier = Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 20.sp
+                )
+                Text(
+                    text = BuildConfig.VERSION_NAME,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp
+                )
+            }
+        }
+        SettingsGroup("Updates") {
+            when (val state = updateState) {
+                UpdateUiState.Idle -> ActionRow(
+                    title = "Check for updates",
+                    subtitle = "Checks GitHub for a newer version.",
+                    onClick = { checkUpdates() }
+                )
+                UpdateUiState.Checking -> Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Checking for updates…",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 14.sp
+                    )
+                }
+                UpdateUiState.UpToDate -> {
+                    SettingsHelper("You are up to date. Version ${BuildConfig.VERSION_NAME} is the latest.")
+                    ActionRow(title = "Check again", onClick = { checkUpdates() })
+                }
+                is UpdateUiState.Available -> {
+                    val info = state.info
+                    SettingsHelper("Version ${info.version} is available. You have ${BuildConfig.VERSION_NAME}.")
+                    if (info.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = info.releaseNotes,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                    }
+                    when (val dl = downloadState) {
+                        is UpdateChecker.DownloadState.Idle -> ActionRow(
+                            title = "Download update",
+                            subtitle = "Installs in place. Your data is kept.",
+                            onClick = { UpdateChecker.startDownload(context, info) }
+                        )
+                        is UpdateChecker.DownloadState.Downloading -> Column(
+                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = if (dl.progress >= 0f) "Downloading update… ${(dl.progress * 100).toInt()}%"
+                                else "Downloading update…",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 13.sp
+                            )
+                            if (dl.progress >= 0f) {
+                                Spacer(Modifier.height(6.dp))
+                                LinearProgressIndicator(
+                                    progress = { dl.progress },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                Spacer(Modifier.height(6.dp))
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                        is UpdateChecker.DownloadState.Ready -> SettingsHelper("Download complete. Installing…")
+                        is UpdateChecker.DownloadState.Error -> {
+                            SettingsHelper("Download failed: ${dl.message}")
+                            ActionRow(title = "Retry download", onClick = { UpdateChecker.startDownload(context, info) })
+                        }
+                    }
+                    ActionRow(title = "Check again", onClick = {
+                        UpdateChecker.resetDownload()
+                        checkUpdates()
+                    })
+                }
+                is UpdateUiState.Error -> {
+                    SettingsHelper("Could not check for updates: ${state.message}")
+                    ActionRow(title = "Try again", onClick = { checkUpdates() })
+                }
+            }
+        }
+        SettingsGroup("Storage") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Cache used",
+                    modifier = Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 20.sp
+                )
+                Text(
+                    text = "${AppStorage.formatBytes(cacheBytes)} of ${AppStorage.limitLabel()}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp
+                )
+            }
+            SettingsHelper("Cache and unwanted files delete automatically when they pass ${AppStorage.limitLabel()}. Old files go first.")
+            ActionRow(
+                title = "Clear cache now",
+                subtitle = "Removes images, temporary files and saved lyrics cache.",
+                onClick = {
+                    AppStorage.clearCache(context)
+                    cacheBytes = AppStorage.cacheBytes(context)
+                }
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------------ background permission
+
+@Composable
+private fun rememberBackgroundAllowed(): Boolean {
+    val context = LocalContext.current
+    val pm = remember(context) {
+        context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    }
+    var allowed by remember {
+        mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
+    }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                allowed = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+    return allowed
 }
 
 private fun requestIgnoreBattery(context: Context) {
@@ -658,81 +942,5 @@ private fun openAppSettings(context: Context) {
     )
     if (runCatching { context.startActivity(details) }.isFailure) {
         runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun BackdropPicker(
-    title: String,
-    selected: LyricsBackdrop,
-    onSelect: (LyricsBackdrop) -> Unit
-) {
-    Text(
-        text = title,
-        color = MaterialTheme.colorScheme.onSurface,
-        fontSize = 14.sp,
-        fontWeight = FontWeight.Medium
-    )
-    Spacer(Modifier.height(4.dp))
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(0.dp)
-    ) {
-        for (backdrop in LyricsBackdrop.values()) {
-            FilterChip(
-                selected = selected == backdrop,
-                onClick = { onSelect(backdrop) },
-                label = { Text(backdrop.label, fontSize = 12.sp) }
-            )
-        }
-    }
-}
-
-@Composable
-private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        tonalElevation = 2.dp
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(
-                text = title,
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            content()
-        }
-    }
-}
-
-@Composable
-private fun SwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onChange: (Boolean) -> Unit
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Text(
-                text = subtitle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        Switch(checked = checked, onCheckedChange = onChange)
     }
 }

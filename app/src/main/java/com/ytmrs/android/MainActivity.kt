@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         UpdateChecker.onResume(this)
+        Thread { com.ytmrs.android.storage.AppStorage.trimCache(applicationContext) }.start()
     }
 }
 

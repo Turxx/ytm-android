@@ -48,6 +48,13 @@ object UpdateChecker {
         data class Error(val message: String) : DownloadState()
     }
 
+    /** Result of one update check, with separate up-to-date and error states. */
+    sealed class CheckStatus {
+        object UpToDate : CheckStatus()
+        data class Available(val info: UpdateInfo) : CheckStatus()
+        data class Error(val message: String) : CheckStatus()
+    }
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(TIMEOUT_SEC, TimeUnit.SECONDS)
         .readTimeout(TIMEOUT_SEC, TimeUnit.SECONDS)
@@ -64,7 +71,11 @@ object UpdateChecker {
      * Returns an [UpdateInfo] when a newer release exists, or null when the app
      * is up to date or the check failed.
      */
-    suspend fun check(): UpdateInfo? = withContext(Dispatchers.IO) {
+    suspend fun check(): UpdateInfo? =
+        (checkStatus() as? CheckStatus.Available)?.info
+
+    /** Checks GitHub releases and returns available, up to date or error. */
+    suspend fun checkStatus(): CheckStatus = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder()
                 .url(API_URL)
@@ -75,16 +86,16 @@ object UpdateChecker {
             response.use { resp ->
                 if (!resp.isSuccessful) {
                     Log.w(TAG, "update check failed: HTTP ${resp.code}")
-                    return@withContext null
+                    return@withContext CheckStatus.Error("Could not check for updates (HTTP ${resp.code})")
                 }
                 val body = resp.body?.string()
-                if (body == null) return@withContext null
+                if (body == null) return@withContext CheckStatus.Error("The update server sent an empty reply")
                 val json = JSONObject(body)
                 val tag = json.optString("tag_name").trim().removePrefix("v").removePrefix("V")
-                if (tag.isEmpty()) return@withContext null
+                if (tag.isEmpty()) return@withContext CheckStatus.Error("No release version was found")
 
                 val current = BuildConfig.VERSION_NAME.trim()
-                if (!isNewer(tag, current)) return@withContext null
+                if (!isNewer(tag, current)) return@withContext CheckStatus.UpToDate
 
                 val assets = json.optJSONArray("assets")
                 var downloadUrl = ""
@@ -101,17 +112,21 @@ object UpdateChecker {
                 if (downloadUrl.isEmpty()) {
                     downloadUrl = json.optString("html_url")
                 }
-                if (downloadUrl.isEmpty()) return@withContext null
+                if (downloadUrl.isEmpty()) {
+                    return@withContext CheckStatus.Error("No download link was found for the update")
+                }
 
-                UpdateInfo(
-                    version = tag,
-                    downloadUrl = downloadUrl,
-                    releaseNotes = json.optString("body").trim()
+                CheckStatus.Available(
+                    UpdateInfo(
+                        version = tag,
+                        downloadUrl = downloadUrl,
+                        releaseNotes = json.optString("body").trim()
+                    )
                 )
             }
         } catch (e: Exception) {
             Log.w(TAG, "update check error: ${e.message}")
-            null
+            CheckStatus.Error(e.message ?: "Could not check for updates")
         }
     }
 

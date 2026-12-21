@@ -155,7 +155,8 @@ fun LibraryScreen(
     playback: PlaybackManager,
     onSignIn: () -> Unit,
     onOpen: (Target) -> Unit,
-    onPlay: (List<Track>, Int) -> Unit
+    onPlay: (List<Track>, Int) -> Unit,
+    onOpenImport: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -171,7 +172,6 @@ fun LibraryScreen(
     var showPlusSheet by remember { mutableStateOf(false) }
     var showAccountSheet by remember { mutableStateOf(false) }
     var showCookieDialog by remember { mutableStateOf(false) }
-    var showImportDialog by remember { mutableStateOf(false) }
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var showHistoryDialog by remember { mutableStateOf(false) }
@@ -219,7 +219,7 @@ fun LibraryScreen(
     var libraryRefreshing by remember { mutableStateOf(false) }
     val libraryRefreshState = rememberPullToRefreshState()
     PullToRefreshBox(
-        isRefreshing = libraryRefreshing,
+        isRefreshing = libraryRefreshing || libraryVm.refreshing,
         state = libraryRefreshState,
         onRefresh = {
             libraryRefreshing = true
@@ -410,9 +410,9 @@ fun LibraryScreen(
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Add", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                SheetAction("Import Spotify playlist") {
+                SheetAction("Import playlist") {
                     showPlusSheet = false
-                    showImportDialog = true
+                    onOpenImport()
                 }
                 SheetAction("Add folder") {
                     showPlusSheet = false
@@ -461,10 +461,6 @@ fun LibraryScreen(
                 accountVm.signIn(header)
             }
         )
-    }
-
-    if (showImportDialog) {
-        PlaylistImportDialog(playback = playback, onDismiss = { showImportDialog = false })
     }
 
     if (showNewPlaylistDialog) {

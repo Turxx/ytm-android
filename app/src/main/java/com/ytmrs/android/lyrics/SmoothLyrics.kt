@@ -351,7 +351,7 @@ fun SmoothLyricsList(
     val listState = rememberLazyListState()
     LaunchedEffect(scrollIndex, lines.size) {
         if (lines.isNotEmpty()) {
-            listState.scrollToItem(scrollIndex)
+            listState.animateScrollToItem(scrollIndex)
         }
     }
 
@@ -375,11 +375,6 @@ fun SmoothLyricsList(
                 animationSpec = tween(300),
                 label = "lineAlpha"
             )
-            val scale by animateFloatAsState(
-                targetValue = if (isActive) 1f else 0.95f,
-                animationSpec = tween(300),
-                label = "lineScale"
-            )
             val lit by animateColorAsState(
                 targetValue = if (isActive) Color.White else Color.White.copy(alpha = 0.92f),
                 animationSpec = tween(300),
@@ -396,8 +391,6 @@ fun SmoothLyricsList(
                     .clickable { onSeek(line.timeMs) }
                     .graphicsLayer {
                         this.alpha = if (active < 0) 0.75f else alpha
-                        scaleX = scale
-                        scaleY = scale
                     }
                     .padding(vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -409,28 +402,34 @@ fun SmoothLyricsList(
                     lineHeight = (fontSize.value * 1.32f).sp,
                     litColor = lit,
                     dimColor = dim,
-                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold
                 )
                 val roman = line.romanization
-                AnimatedVisibility(
-                    visible = isActive && !roman.isNullOrBlank(),
-                    enter = fadeIn(tween(200)),
-                    exit = fadeOut(tween(150))
-                ) {
+                val romanAlpha by animateFloatAsState(
+                    targetValue = if (isActive) 0.75f else 0.45f,
+                    animationSpec = tween(300),
+                    label = "lineRoman"
+                )
+                if (!roman.isNullOrBlank()) {
                     Text(
-                        text = roman.orEmpty(),
-                        color = Color.White.copy(alpha = 0.58f),
+                        text = roman,
+                        color = Color.White.copy(alpha = romanAlpha),
                         fontSize = 15.sp,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
                 val translation = line.translation
+                val trAlpha by animateFloatAsState(
+                    targetValue = if (isActive) 1f else 0.55f,
+                    animationSpec = tween(300),
+                    label = "lineTranslation"
+                )
                 if (!translation.isNullOrBlank() && !translation.equals(line.text, ignoreCase = true)) {
                     Text(
                         text = translation,
-                        color = if (isActive) Color(0xFFFFD9A0) else Color(0xFFFFD9A0).copy(alpha = 0.55f),
-                        fontSize = if (isActive) 16.sp else 14.sp,
+                        color = Color(0xFFFFD9A0).copy(alpha = trAlpha),
+                        fontSize = 15.sp,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(top = 4.dp)
                     )

@@ -62,9 +62,9 @@ data class LyricsData(
  */
 class LyricsFetcher(context: Context) {
     private val prefs = context.applicationContext
-        .getSharedPreferences("ytm_lyrics_cache_v2", Context.MODE_PRIVATE)
+        .getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
     private val translationPrefs = context.applicationContext
-        .getSharedPreferences("ytm_lyrics_translations_v2", Context.MODE_PRIVATE)
+        .getSharedPreferences(TRANSLATION_PREFS, Context.MODE_PRIVATE)
 
     fun get(
         videoId: String,
@@ -105,7 +105,7 @@ class LyricsFetcher(context: Context) {
 
         data class Found(val kind: String, val sources: List<LyricsSource>)
 
-        val pool = Executors.newFixedThreadPool(4)
+        val pool = Executors.newFixedThreadPool(5)
         val byKind = HashMap<String, List<LyricsSource>>()
         try {
             val completion = ExecutorCompletionService<Found>(pool)
@@ -113,7 +113,8 @@ class LyricsFetcher(context: Context) {
                 Callable { Found("stream", fetchStream(videoId, title, artist, durationSec, album)) },
                 Callable { Found("unison", fetchUnison(videoId, title, artist, durationSec, album)) },
                 Callable { Found("lrclib", fetchLrclib(bare.ifEmpty { cleanTitle(title) }, mainArtist, durationMs)) },
-                Callable { Found("netease", fetchNetease(bare.ifEmpty { cleanTitle(title) }.ifEmpty { title }, mainArtist.ifEmpty { cleanArtist(artist) }, durationMs)) }
+                Callable { Found("netease", fetchNetease(bare.ifEmpty { cleanTitle(title) }.ifEmpty { title }, mainArtist.ifEmpty { cleanArtist(artist) }, durationMs)) },
+                Callable { Found("lrcred", fetchLrcRed(bare.ifEmpty { cleanTitle(title) }.ifEmpty { title }, mainArtist.ifEmpty { cleanArtist(artist) }, durationMs)) }
             )
             tasks.forEach { completion.submit(it) }
             val deadline = System.currentTimeMillis() + 9500
@@ -142,6 +143,7 @@ class LyricsFetcher(context: Context) {
         }
         if (!streamHasLrclib) combined.addAll(byKind["lrclib"].orEmpty())
         combined.addAll(byKind["netease"].orEmpty())
+        combined.addAll(byKind["lrcred"].orEmpty())
 
         // One source per provider, in provider priority order.
         val seen = HashMap<String, Int>()
@@ -438,6 +440,74 @@ class LyricsFetcher(context: Context) {
         if (plain != null) out.add(source(LyricsProvider.LRCLIB_PLAIN, emptyList(), plain = plain))
         return out
     }
+
+    // ------------------------------------------------------------------ lrc.red
+
+    private fun fetchLrcRed(title: String, artist: String, durationMs: Long): List<LyricsSource> {
+        if (title.isBlank() || artist.isBlank()) return emptyList()
+        val headers = mapOf(
+            "User-Agent" to LRCRED_AGENT,
+            "X-Client-ID" to LRCRED_AGENT
+        )
+        val query = "$title $artist"
+        val body = httpGet("$LRCRED_BASE/search.json?q=${encode(query)}", headers) ?: return emptyList()
+        val hits = try {
+            JSONObject(body).optJSONArray("hits")
+        } catch (_: Exception) {
+            null
+        } ?: return emptyList()
+        val wantedTitle = lrcRedNorm(title)
+        val wantedArtists = artist.split(Regex("\\s*,\\s*|\\s*&\\s*|\\s+feat\\.?\\s+|\\s+ft\\.?\\s+", RegexOption.IGNORE_CASE))
+            .map { lrcRedNorm(it) }
+            .filter { it.isNotEmpty() }
+        if (wantedTitle.isEmpty() || wantedArtists.isEmpty()) return emptyList()
+
+        data class Hit(val isrc: String, val title: String, val artist: String, val delta: Long)
+        val matches = mutableListOf<Hit>()
+        for (i in 0 until hits.length()) {
+            val hit = hits.optJSONObject(i) ?: continue
+            val isrc = hit.optText("isrc", "").trim().uppercase(Locale.ROOT)
+            if (!ISRC_REGEX.matches(isrc)) continue
+            val hitTitle = lrcRedNorm(hit.optText("title", ""))
+            val hitArtist = lrcRedNorm(hit.optText("artist", ""))
+            if (hitTitle != wantedTitle) continue
+            if (wantedArtists.none { it == hitArtist || hitArtist.contains(it) }) continue
+            val seconds = hit.optDouble("duration", 0.0)
+            val delta = if (seconds > 0.0 && durationMs > 0) {
+                kotlin.math.abs((seconds * 1000).toLong() - durationMs)
+            } else 0L
+            if (durationMs > 0 && seconds > 0.0 && delta > 5000) continue
+            matches.add(Hit(isrc, hitTitle, hitArtist, delta))
+        }
+        val best = matches.minWithOrNull(
+            compareBy<Hit>({ it.delta }, { it.isrc })
+        ) ?: return emptyList()
+
+        val durMs = durationMs
+        val out = mutableListOf<LyricsSource>()
+        val ttml = httpGet("$LRCRED_BASE/s/${best.isrc}.ttml", headers)
+        if (!ttml.isNullOrBlank()) {
+            val parsed = TtmlParser.parse(ttml, durMs)
+            if (parsed.lines.isNotEmpty()) {
+                val provider = if (parsed.wordSynced) LyricsProvider.LRCRED_RICH else LyricsProvider.LRCRED_SYNCED
+                out.add(source(provider, parsed.lines, parsed.language))
+            }
+        }
+        if (out.isEmpty()) {
+            val rawLrc = httpGet("$LRCRED_BASE/s/${best.isrc}.lrc", headers)
+            if (!rawLrc.isNullOrBlank()) {
+                val plainLrc = rawLrc.replace(Regex("<[^>]+>"), "")
+                val lines = LrcParser.fillEnds(LrcParser.parse(plainLrc), durMs)
+                if (lines.isNotEmpty()) out.add(source(LyricsProvider.LRCRED_SYNCED, lines))
+            }
+        }
+        return out
+    }
+
+    private fun lrcRedNorm(value: String): String =
+        Normalizer.normalize(value, Normalizer.Form.NFKC)
+            .filter { it.isLetterOrDigit() }
+            .lowercase(Locale.ROOT)
 
     // ------------------------------------------------------------------ retimed original
 
@@ -1266,10 +1336,15 @@ class LyricsFetcher(context: Context) {
         else "${artist.trim().lowercase()}|${title.trim().lowercase()}"
 
     companion object {
+        const val CACHE_PREFS = "ytm_lyrics_cache_v3"
+        const val TRANSLATION_PREFS = "ytm_lyrics_translations_v2"
         private const val PROXY_API = "https://ytm-rs-lyrics.grapedjuice.workers.dev/"
         private const val UNISON_API = "https://unison.betterlyrics.org/lyrics"
         private const val UNISON_TRANSLATE = "https://unison.betterlyrics.org/translate"
         private const val LRCLIB_SEARCH = "https://lrclib.net/api/search"
+        private const val LRCRED_BASE = "https://lrc.red"
+        private const val LRCRED_AGENT = "ytm-android/1.6.0 (https://github.com/Turxx/ytm-android)"
+        private val ISRC_REGEX = Regex("^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")
         private const val NETEASE = "https://music.163.com"
         private const val USER_AGENT = "ytm-rs/android-0.2.0 (ytm-android)"
 

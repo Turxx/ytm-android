@@ -41,6 +41,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var loadingMore by mutableStateOf(false)
         private set
+    var refreshing by mutableStateOf(false)
+        private set
     var region by mutableStateOf(HomeRegions.region(context))
         private set
     var regionalShelves by mutableStateOf<List<Shelf>>(emptyList())
@@ -102,11 +104,13 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 LoadState.Failed(e.message ?: "Could not load Home")
             }
+            refreshing = false
         }
     }
 
     fun refresh() {
         refreshRecents()
+        refreshing = true
         loadRegion(region)
         load(selectedChip)
     }
@@ -402,6 +406,8 @@ class LibraryViewModel : ViewModel() {
         private set
     var state by mutableStateOf<LoadState<LibraryContent>>(LoadState.Loading)
         private set
+    var refreshing by mutableStateOf(false)
+        private set
 
     private val cache = mutableMapOf<LibraryTab, LoadState<LibraryContent>>()
     private var revision = -1
@@ -434,7 +440,10 @@ class LibraryViewModel : ViewModel() {
         }
     }
 
-    fun retry() = load(tab)
+    fun retry() {
+        refreshing = true
+        load(tab)
+    }
 
     private fun load(target: LibraryTab) {
         job?.cancel()
@@ -456,7 +465,10 @@ class LibraryViewModel : ViewModel() {
                 LoadState.Failed(e.message ?: "Could not load your library")
             }
             cache[target] = result
-            if (tab == target) state = result
+            if (tab == target) {
+                state = result
+                refreshing = false
+            }
         }
     }
 }

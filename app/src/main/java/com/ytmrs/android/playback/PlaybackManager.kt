@@ -458,6 +458,16 @@ class PlaybackManager private constructor(app: Context) {
         override fun seekToNext() = skipNext()
         override fun seekToPreviousMediaItem() = skipPrevious()
         override fun seekToPrevious() = skipPrevious()
+
+        override fun getAvailableCommands(): Player.Commands {
+            return super.getAvailableCommands().buildUpon()
+                .add(Player.COMMAND_PLAY_PAUSE)
+                .add(Player.COMMAND_SEEK_TO_NEXT)
+                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .build()
+        }
     }
 
     private fun startService() {

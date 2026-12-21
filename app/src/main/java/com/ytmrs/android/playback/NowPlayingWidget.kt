@@ -8,10 +8,16 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.widget.RemoteViews
 import com.ytmrs.android.MainActivity
 import com.ytmrs.android.R
-import com.ytmrs.android.lyrics.LyricsCoordinator
 import com.ytmrs.core.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +28,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
-/** 4x4 "Now Playing" home screen widget: art, controls and live lyrics. */
+/** Capsule "Now Playing" home screen widget: circular art with progress ring, controls. */
 class NowPlayingWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         updateAll(context)
@@ -95,69 +101,85 @@ class NowPlayingWidget : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_art, open)
             views.setOnClickPendingIntent(R.id.widget_title, open)
             views.setOnClickPendingIntent(R.id.widget_artist, open)
+            views.setOnClickPendingIntent(R.id.widget_prev, action(context, 21, PlaybackService.ACTION_WIDGET_PREVIOUS))
+            views.setOnClickPendingIntent(R.id.widget_toggle, action(context, 22, PlaybackService.ACTION_TOGGLE))
+            views.setOnClickPendingIntent(R.id.widget_next, action(context, 23, PlaybackService.ACTION_WIDGET_NEXT))
+
+            val progress = if (track != null && durationMs > 0 && !buffering) {
+                (positionMs.coerceIn(0L, durationMs).toFloat() / durationMs.toFloat())
+            } else 0f
+
             if (track == null) {
                 views.setTextViewText(R.id.widget_title, "Nothing playing")
                 views.setTextViewText(R.id.widget_artist, "Tap to open ytm-android")
-                views.setTextViewText(R.id.widget_lyric_current, "♪")
-                views.setTextViewText(R.id.widget_lyric_next, "")
-                views.setProgressBar(R.id.widget_progress, 1000, 0, false)
                 views.setImageViewResource(R.id.widget_toggle, android.R.drawable.ic_media_play)
-                views.setImageViewResource(R.id.widget_fav, android.R.drawable.btn_star_big_off)
-                views.setImageViewResource(R.id.widget_art, R.mipmap.ic_launcher)
-                views.setInt(R.id.widget_art, "setAlpha", 60)
+                views.setImageViewBitmap(R.id.widget_art, artWithRing(context, null, 0f))
             } else {
                 views.setTextViewText(R.id.widget_title, track.title)
                 views.setTextViewText(
                     R.id.widget_artist,
                     track.artists.joinToString(", ") { it.name }.ifBlank { "ytm-android" }
                 )
-                val lines = LyricsCoordinator.lines.value
-                val idx = LyricsCoordinator.activeIndex.value
-                val nextLine = if (idx in lines.indices) lines.getOrNull(idx + 1)?.text.orEmpty() else ""
-                views.setTextViewText(
-                    R.id.widget_lyric_current,
-                    LyricsCoordinator.widgetLine().ifBlank { "♪" }
-                )
-                views.setTextViewText(R.id.widget_lyric_next, nextLine)
-                val progress = if (durationMs > 0 && !buffering) {
-                    ((positionMs.coerceIn(0L, durationMs) * 1000) / durationMs).toInt().coerceIn(0, 1000)
-                } else {
-                    0
-                }
-                views.setProgressBar(R.id.widget_progress, 1000, progress, buffering)
                 views.setImageViewResource(
                     R.id.widget_toggle,
                     if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
                 )
-                views.setInt(R.id.widget_art, "setAlpha", 150)
-                if (art != null) {
-                    views.setImageViewBitmap(R.id.widget_art, art)
-                } else {
-                    views.setImageViewResource(R.id.widget_art, R.mipmap.ic_launcher)
-                }
-                views.setImageViewResource(
-                    R.id.widget_fav,
-                    if (favorites.contains(track.id)) android.R.drawable.btn_star_big_on
-                    else android.R.drawable.btn_star_big_off
-                )
-                views.setOnClickPendingIntent(
-                    R.id.widget_prev,
-                    action(context, 21, PlaybackService.ACTION_WIDGET_PREVIOUS)
-                )
-                views.setOnClickPendingIntent(
-                    R.id.widget_toggle,
-                    action(context, 22, PlaybackService.ACTION_TOGGLE)
-                )
-                views.setOnClickPendingIntent(
-                    R.id.widget_next,
-                    action(context, 23, PlaybackService.ACTION_WIDGET_NEXT)
-                )
-                views.setOnClickPendingIntent(
-                    R.id.widget_fav,
-                    action(context, 24, PlaybackService.ACTION_FAVORITE)
-                )
+                views.setImageViewBitmap(R.id.widget_art, artWithRing(context, art, progress))
             }
             for (id in ids) manager.updateAppWidget(id, views)
+        }
+
+        /** Draws the album art as a circle with an amber progress ring, like a capsule player. */
+        private fun artWithRing(context: Context, src: Bitmap?, progress: Float): Bitmap {
+            val density = context.resources.displayMetrics.density
+            val size = (58f * density).toInt().coerceAtLeast(64)
+            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val cx = size / 2f
+            val r = size / 2f
+
+            val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#FF3B3324")
+            }
+            canvas.drawCircle(cx, cx, r, bg)
+
+            val ringWidth = size * 0.055f
+            val ringRadius = r - ringWidth
+            if (src != null) {
+                val square = centerCropSquare(src)
+                val shader = BitmapShader(square, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                val scale = (ringRadius * 2f) / square.width.toFloat()
+                val matrix = Matrix().apply {
+                    setScale(scale, scale)
+                    postTranslate(cx - ringRadius, cx - ringRadius)
+                }
+                shader.setLocalMatrix(matrix)
+                val artPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader }
+                canvas.drawCircle(cx, cx, ringRadius, artPaint)
+            }
+
+            val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = ringWidth
+                strokeCap = Paint.Cap.ROUND
+                color = Color.parseColor("#33FFFFFF")
+            }
+            canvas.drawCircle(cx, cx, ringRadius, ringPaint)
+            val sweep = 360f * progress.coerceIn(0f, 1f)
+            if (sweep > 0.5f) {
+                ringPaint.color = Color.parseColor("#FFFFC24B")
+                val rect = RectF(cx - ringRadius, cx - ringRadius, cx + ringRadius, cx + ringRadius)
+                canvas.drawArc(rect, -90f, sweep, false, ringPaint)
+            }
+            return out
+        }
+
+        private fun centerCropSquare(src: Bitmap): Bitmap {
+            val side = minOf(src.width, src.height)
+            if (side <= 0) return src
+            val x = (src.width - side) / 2
+            val y = (src.height - side) / 2
+            return Bitmap.createBitmap(src, x, y, side, side)
         }
 
         private fun action(context: Context, code: Int, action: String): PendingIntent =

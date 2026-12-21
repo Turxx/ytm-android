@@ -60,12 +60,13 @@ sealed interface Screen {
     data object Search : Screen
     data object Library : Screen
     data object Settings : Screen
+    data object ImportPlaylist : Screen
     data class Collection(val id: String, val isAlbum: Boolean) : Screen
     data class Artist(val id: String) : Screen
 }
 
 @Composable
-@androidx.compose.material3.ExperimentalMaterial3Api
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 fun AppRoot() {
     val homeVm: HomeViewModel = viewModel()
     val searchVm: SearchViewModel = viewModel()
@@ -246,9 +247,14 @@ fun AppRoot() {
                         playback = playback,
                         onSignIn = onSignIn,
                         onOpen = openTarget,
-                        onPlay = onPlay
+                        onPlay = onPlay,
+                        onOpenImport = { backStack.add(Screen.ImportPlaylist) }
                     )
                     is Screen.Settings -> SettingsScreen(homeVm)
+                    is Screen.ImportPlaylist -> ImportPlaylistScreen(
+                        playback = playback,
+                        onBack = goBack
+                    )
                     is Screen.Collection -> CollectionScreen(
                         id = screen.id,
                         isAlbum = screen.isAlbum,

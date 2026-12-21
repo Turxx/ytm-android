@@ -17,6 +17,8 @@ class YtmApp : Application() {
         LocalLibrary.init(this)
         DownloadManager.init(this)
         LocalScanWorker.schedulePeriodic(this)
+        com.ytmrs.android.storage.AppStorage.scheduleCleanup(this)
+        Thread { com.ytmrs.android.storage.AppStorage.trimCache(applicationContext) }.start()
         val handler = Handler(Looper.getMainLooper())
         var lastChange = 0L
         val observer = object : ContentObserver(handler) {

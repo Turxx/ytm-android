@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ytmrs.android.HomeRegions
+import com.ytmrs.android.jam.JamManager
 import com.ytmrs.core.Target
 import com.ytmrs.core.Track
 
@@ -55,19 +57,15 @@ fun HomeScreen(
 ) {
     LaunchedEffect(Unit) { vm.refreshRecents() }
 
-    var refreshing by remember { mutableStateOf(false) }
+    var showJam by remember { mutableStateOf(false) }
     val refreshState = rememberPullToRefreshState()
     PullToRefreshBox(
-        isRefreshing = refreshing,
+        isRefreshing = vm.refreshing,
         state = refreshState,
-        onRefresh = {
-            refreshing = true
-            vm.refresh()
-            refreshing = false
-        }
+        onRefresh = { vm.refresh() }
     ) {
     LazyColumn(Modifier.fillMaxSize()) {
-        item { HomeHeader(vm) }
+        item { HomeHeader(vm, onJam = { showJam = true }) }
         item {
             RegionChips(
                 selected = vm.region.id,
@@ -204,10 +202,13 @@ fun HomeScreen(
         item { Spacer(Modifier.height(16.dp)) }
     }
     }
+    if (showJam) {
+        ListenTogetherDialog(onDismiss = { showJam = false })
+    }
 }
 
 @Composable
-private fun HomeHeader(vm: HomeViewModel) {
+private fun HomeHeader(vm: HomeViewModel, onJam: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -225,6 +226,13 @@ private fun HomeHeader(vm: HomeViewModel) {
                 text = "Songs near you: ${vm.region.label}",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 12.sp
+            )
+        }
+        IconButton(onClick = onJam) {
+            Icon(
+                imageVector = Icons.Rounded.Groups,
+                contentDescription = "Listen Together",
+                tint = MaterialTheme.colorScheme.onSurface
             )
         }
         IconButton(onClick = vm::refresh) {

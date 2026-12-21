@@ -45,6 +45,7 @@ object LyricsCoordinator {
     private const val KEY_BG_FULL = "lyrics_bg_full"
     private const val KEY_BG_LOCK = "lyrics_bg_lock"
     private const val KEY_PINS = "lyric_pins"
+    private const val KEY_PREFERRED_SOURCE = "lyrics_preferred_source"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var appContext: Context? = null
@@ -95,6 +96,9 @@ object LyricsCoordinator {
     private val _offsetMs = MutableStateFlow(0)
     val offsetMs: StateFlow<Int> = _offsetMs.asStateFlow()
 
+    private val _preferredSource = MutableStateFlow<String?>(null)
+    val preferredSource: StateFlow<String?> = _preferredSource.asStateFlow()
+
     private val _fullBackground = MutableStateFlow(LyricsBackdrop.DYNAMIC)
     val fullBackground: StateFlow<LyricsBackdrop> = _fullBackground.asStateFlow()
 
@@ -115,6 +119,8 @@ object LyricsCoordinator {
         _fullBackground.value = LyricsBackdrop.from(prefs.getString(KEY_BG_FULL, null))
         _lockBackground.value = LyricsBackdrop.from(prefs.getString(KEY_BG_LOCK, null))
         loadPins(prefs.getString(KEY_PINS, null))
+        _preferredSource.value = prefs.getString(KEY_PREFERRED_SOURCE, null)
+            ?.takeIf { it.isNotBlank() }
         if (attached) return
         attached = true
         scope.launch {
@@ -173,6 +179,15 @@ object LyricsCoordinator {
     fun widgetLine(): String = shownLine
 
     fun widgetTrack(): String = shownTrack
+
+    /** Saves the preferred source for future songs and selects it for the current song if found. */
+    fun setPreferredSource(context: Context, key: String) {
+        if (key.isBlank()) return
+        _preferredSource.value = key
+        prefs(context).edit().putString(KEY_PREFERRED_SOURCE, key).apply()
+        val index = fetchedSources.indexOfFirst { it.id == key }
+        if (index >= 0) selectSource(index)
+    }
 
     /** Switches the source for this song; the choice is remembered per song, as in ytm-rs. */
     fun selectSource(index: Int) {
@@ -296,7 +311,13 @@ object LyricsCoordinator {
                 _sources.value = result.sources
                 val pinnedKey = pins[id]
                 val pinnedIndex = fetchedSources.indexOfFirst { it.id == pinnedKey }
-                _selectedSource.value = if (pinnedIndex >= 0) pinnedIndex else 0
+                val preferredKey = _preferredSource.value
+                val preferredIndex = fetchedSources.indexOfFirst { it.id == preferredKey }
+                _selectedSource.value = when {
+                    pinnedIndex >= 0 -> pinnedIndex
+                    preferredIndex >= 0 -> preferredIndex
+                    else -> 0
+                }
                 publishSource()
             }
         }
