@@ -4,8 +4,17 @@ import android.content.Context
 import android.provider.Settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
@@ -531,41 +540,174 @@ fun PandaMascot(
     }
 }
 
-/**
- * Small animated panda used inside the old companion panel. Kept so the
- * companion UI compiles unchanged.
- */
 @Composable
 fun DancingCompanion(playing: Boolean, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val enabled = remember { animationsEnabledNow(context) }
-    val clock = remember { mutableFloatStateOf(0f) }
-    val cycle = remember { mutableFloatStateOf(0f) }
+    val transition = rememberInfiniteTransition(label = "companionDance")
+    val beat = if (playing) 460 else 2000
+    val bounce by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(beat, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "bounce"
+    )
+    val sway by transition.animateFloat(
+        initialValue = -1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            tween(beat * 2, easing = FastOutSlowInEasing),
+            RepeatMode.Reverse
+        ),
+        label = "sway"
+    )
+    val wave by transition.animateFloat(
+        initialValue = -1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(beat, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "wave"
+    )
+    val note by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            tween(if (playing) 1400 else 3200, easing = LinearEasing),
+            RepeatMode.Restart
+        ),
+        label = "note"
+    )
 
-    LaunchedEffect(enabled, playing) {
-        if (!enabled) return@LaunchedEffect
-        var last = withFrameNanos { it }
-        while (true) {
-            withFrameNanos { now ->
-                val dt = (now - last) / 1_000_000_000f
-                last = now
-                clock.floatValue += dt
-                cycle.floatValue = (cycle.floatValue + dt * (if (playing) 1.6f else 0.5f)) % 1f
-            }
+    val bodyColor = MaterialTheme.colorScheme.primary
+    val mouthColor = MaterialTheme.colorScheme.onPrimary
+    val noteColor = MaterialTheme.colorScheme.primary
+    val amplitude = if (playing) 1f else 0.25f
+
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val cx = w * 0.5f
+        val bob = bounce * h * 0.055f * amplitude
+        val cy = h * 0.50f - bob
+        val bodyW = w * 0.54f
+        val bodyH = h * 0.52f
+        val tilt = sway * 7f * amplitude
+
+        // Soft shadow on the floor.
+        drawOval(
+            color = Color.Black.copy(alpha = 0.22f),
+            topLeft = Offset(cx - bodyW * 0.42f, h * 0.87f),
+            size = Size(bodyW * 0.84f, h * 0.07f)
+        )
+
+        // Feet.
+        val footW = bodyW * 0.22f
+        val footH = h * 0.10f
+        drawOval(
+            color = bodyColor,
+            topLeft = Offset(cx - bodyW * 0.30f, h * 0.77f - bob * 0.4f),
+            size = Size(footW, footH)
+        )
+        drawOval(
+            color = bodyColor,
+            topLeft = Offset(cx + bodyW * 0.08f, h * 0.77f - bob * 0.4f),
+            size = Size(footW, footH)
+        )
+
+        rotate(degrees = tilt, pivot = Offset(cx, cy + bodyH * 0.5f)) {
+            // Waving arms.
+            val armSwing = wave * 0.34f * amplitude
+            val armWidth = bodyW * 0.11f
+            drawLine(
+                color = bodyColor,
+                start = Offset(cx - bodyW * 0.44f, cy + bodyH * 0.02f),
+                end = Offset(cx - bodyW * 0.82f, cy - bodyH * (0.16f + armSwing)),
+                strokeWidth = armWidth,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = bodyColor,
+                start = Offset(cx + bodyW * 0.44f, cy + bodyH * 0.02f),
+                end = Offset(cx + bodyW * 0.82f, cy - bodyH * (0.16f - armSwing)),
+                strokeWidth = armWidth,
+                cap = StrokeCap.Round
+            )
+
+            // Body.
+            drawRoundRect(
+                color = bodyColor,
+                topLeft = Offset(cx - bodyW * 0.5f, cy - bodyH * 0.5f),
+                size = Size(bodyW, bodyH),
+                cornerRadius = CornerRadius(bodyW * 0.38f, bodyW * 0.38f)
+            )
+
+            // Eyes.
+            val eyeR = bodyW * 0.13f
+            val eyeY = cy - bodyH * 0.12f
+            val leftEyeX = cx - bodyW * 0.19f
+            val rightEyeX = cx + bodyW * 0.19f
+            drawCircle(Color.White, eyeR, Offset(leftEyeX, eyeY))
+            drawCircle(Color.White, eyeR, Offset(rightEyeX, eyeY))
+            val pupilShift = sway * eyeR * 0.25f
+            val pupilR = eyeR * 0.52f
+            val pupilColor = Color(0xFF1A1A1E)
+            drawCircle(pupilColor, pupilR, Offset(leftEyeX + pupilShift, eyeY + eyeR * 0.12f))
+            drawCircle(pupilColor, pupilR, Offset(rightEyeX + pupilShift, eyeY + eyeR * 0.12f))
+
+            // Smile.
+            val mouthW = bodyW * 0.36f
+            val mouthH = bodyH * 0.24f
+            drawArc(
+                color = mouthColor,
+                startAngle = 20f,
+                sweepAngle = 140f,
+                useCenter = false,
+                topLeft = Offset(cx - mouthW * 0.5f, cy + bodyH * 0.02f),
+                size = Size(mouthW, mouthH),
+                style = Stroke(width = bodyW * 0.055f, cap = StrokeCap.Round)
+            )
+
+            // Cheeks.
+            val cheekAlpha = 0.28f * (0.6f + 0.4f * amplitude)
+            drawCircle(
+                Color.White.copy(alpha = cheekAlpha),
+                bodyW * 0.07f,
+                Offset(cx - bodyW * 0.35f, cy + bodyH * 0.10f)
+            )
+            drawCircle(
+                Color.White.copy(alpha = cheekAlpha),
+                bodyW * 0.07f,
+                Offset(cx + bodyW * 0.35f, cy + bodyH * 0.10f)
+            )
+        }
+
+        // A little note floats up while music plays.
+        if (playing) {
+            val r = w * 0.042f
+            val nx = cx + bodyW * (0.62f + 0.10f * note)
+            val ny = cy - bodyH * (0.22f + 0.85f * note)
+            val alpha = (1f - note).coerceIn(0f, 1f) * 0.9f
+            val c = noteColor.copy(alpha = alpha)
+            drawOval(
+                color = c,
+                topLeft = Offset(nx - r, ny - r * 0.6f),
+                size = Size(r * 1.7f, r * 1.25f)
+            )
+            drawLine(
+                color = c,
+                start = Offset(nx + r * 0.55f, ny - r * 0.5f),
+                end = Offset(nx + r * 0.55f, ny - r * 3.0f),
+                strokeWidth = r * 0.3f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = c,
+                start = Offset(nx + r * 0.55f, ny - r * 3.0f),
+                end = Offset(nx + r * 1.5f, ny - r * 2.2f),
+                strokeWidth = r * 0.3f,
+                cap = StrokeCap.Round
+            )
         }
     }
-
-    PandaMascot(
-        pose = if (playing) PandaState.WAVING else PandaState.STANDING,
-        modifier = modifier,
-        clock = { clock.floatValue },
-        cycle = { cycle.floatValue },
-        hat = true,
-        glasses = false,
-        onTimeline = true,
-        showShadow = false
-    )
 }
+
 
 @Preview(showBackground = true, backgroundColor = 0xFF0E0E10)
 @Composable
