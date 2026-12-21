@@ -305,9 +305,7 @@ fun AppRoot() {
             val bottomReserved = (if (playbackState.current != null) 64.dp else 0.dp) +
                 (if (onTab) 84.dp else 0.dp) + 8.dp
             if (companion == "prax") {
-                if (!(nowPlaying && playbackState.current != null)) {
-                    PraxFloating(playback = playback, bottomReserved = bottomReserved)
-                }
+                PraxFloating(playback = playback, bottomReserved = bottomReserved)
             } else {
                 PandaOverlay(
                     playback = playback,

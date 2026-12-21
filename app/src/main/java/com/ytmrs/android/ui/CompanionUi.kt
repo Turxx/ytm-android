@@ -103,7 +103,7 @@ import kotlinx.coroutines.withContext
  * a song request by voice or text.
  */
 @Composable
-fun CompanionBar(playback: PlaybackManager, modifier: Modifier = Modifier) {
+fun CompanionBar(playback: PlaybackManager, modifier: Modifier = Modifier, companion: String = "prax") {
     val context = LocalContext.current
     val state = playback.state
     val track = state.current ?: return
@@ -327,15 +327,26 @@ fun CompanionBar(playback: PlaybackManager, modifier: Modifier = Modifier) {
     ) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                DancingCompanion(
-                    playing = state.playing,
-                    modifier = Modifier.size(84.dp)
-                )
+                if (companion == "panda") {
+                    PandaMascot(
+                        pose = if (state.playing) PandaState.WAVING else PandaState.STANDING,
+                        modifier = Modifier.size(84.dp),
+                        clock = { 0f },
+                        cycle = { 0f },
+                        hat = true,
+                        glasses = false
+                    )
+                } else {
+                    DancingCompanion(
+                        playing = state.playing,
+                        modifier = Modifier.size(84.dp)
+                    )
+                }
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "PRAX",
+                            text = if (companion == "panda") "PANDA" else "PRAX",
                             color = MaterialTheme.colorScheme.primary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,

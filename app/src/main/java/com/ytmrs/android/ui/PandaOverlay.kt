@@ -33,6 +33,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -458,15 +460,11 @@ fun PandaOverlay(
             }
 
             suspend fun maybeAsk(force: Boolean = false) {
-                if (!force && playback.state.current != null) return
-                val (title, picks) = loadPicks()
                 pandaState = PandaState.ASKING
                 val pending = CompletableDeferred<Unit>()
                 askDeferred = pending
-                speech = PandaSpeech.Ask(title, picks)
                 pending.await()
                 if (askDeferred === pending) askDeferred = null
-                if (speech is PandaSpeech.Ask) speech = null
                 pandaState = baseState()
             }
 
@@ -634,9 +632,9 @@ fun PandaOverlay(
 
         // Speech bubble.
         val currentSpeech = speech
-        if (currentSpeech != null) {
+        if (currentSpeech is PandaSpeech.Greeting) {
             var bubbleHeight by remember { mutableIntStateOf(0) }
-            val bubbleWidthDp = if (currentSpeech is PandaSpeech.Ask) 226.dp else 178.dp
+            val bubbleWidthDp = 178.dp
             val bubbleWidthPx = with(density) { bubbleWidthDp.toPx() }
             PandaBubble(
                 speech = currentSpeech,
@@ -669,6 +667,28 @@ fun PandaOverlay(
                         }
                     }
             )
+        }
+    }
+
+    if (askDeferred != null) {
+        Dialog(onDismissRequest = { askDeferred?.complete(Unit) }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
+            ) {
+                Box(Modifier.padding(12.dp)) {
+                    if (playback.state.current != null) {
+                        CompanionBar(playback = playback, companion = "panda")
+                    } else {
+                        Text(
+                            text = "Play a song first. Then I can suggest the next one.",
+                            modifier = Modifier.padding(16.dp),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+            }
         }
     }
 

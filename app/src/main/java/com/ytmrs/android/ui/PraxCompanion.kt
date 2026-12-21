@@ -86,7 +86,7 @@ fun PraxFloating(playback: PlaybackManager, bottomReserved: Dp = 140.dp) {
             ) {
                 Box(Modifier.padding(12.dp)) {
                     if (state.current != null) {
-                        CompanionBar(playback = playback)
+                        CompanionBar(playback = playback, companion = "prax")
                     } else {
                         Text(
                             text = "Play a song first. Then I can suggest the next one.",

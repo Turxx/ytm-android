@@ -173,24 +173,29 @@ fun rememberLyricsTime(
     userOffsetMs: Int
 ): State<Long> {
     val state = playback.state
-    val target = state.positionMs
     val playing = state.playing
     val trackId = state.current?.id
     val lead = if (rich) 150L else 115L
-    val shown = remember { mutableLongStateOf(target) }
+    val shown = remember { mutableLongStateOf(state.positionMs) }
     val offset = remember { derivedStateOf { lead - userOffsetMs } }
 
-    LaunchedEffect(playing, target, trackId) {
-        if (!playing || target <= 0L) {
-            shown.longValue = target
+    LaunchedEffect(playing, trackId) {
+        if (!playing) {
+            shown.longValue = playback.state.positionMs
             return@LaunchedEffect
         }
         var lastNanos = withFrameNanos { it }
         var lastShown = shown.longValue.toDouble()
         while (true) {
             withFrameNanos { now ->
+                val target = playback.state.positionMs
                 val dt = ((now - lastNanos).coerceIn(0L, 120_000_000L)) / 1_000_000_000.0
                 lastNanos = now
+                if (target <= 0L) {
+                    shown.longValue = target
+                    lastShown = target.toDouble()
+                    return@withFrameNanos
+                }
                 val predicted = lastShown + dt * 1000.0
                 val err = target - predicted
                 val next = if (abs(err) > 250.0) {
@@ -287,6 +292,7 @@ private fun KaraokeWord(
         modifier = Modifier.graphicsLayer {
             scaleX = pop
             scaleY = pop
+            translationY = if (!token.lineSynced && fraction > 0f && fraction < 1f) -6f else 0f
         }
     ) {
         Text(

@@ -281,7 +281,6 @@ fun NowPlayingScreen(
     val state = playback.state
     val track = state.current ?: return
     val context = LocalContext.current
-    val companion by com.ytmrs.android.PandaPrefs.companionFlow(context).collectAsState(initial = "panda")
     val jam by JamManager.state.collectAsState()
     val downloads by DownloadManager.items.collectAsState()
     val downloadProgress by DownloadManager.progress.collectAsState()
@@ -671,10 +670,6 @@ fun NowPlayingScreen(
                         else MaterialTheme.colorScheme.primary
                     )
                 }
-            }
-            if (companion == "prax") {
-                Spacer(Modifier.height(8.dp))
-                CompanionBar(playback = playback)
             }
             Spacer(Modifier.height(10.dp))
 
