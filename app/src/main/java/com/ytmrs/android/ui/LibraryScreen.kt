@@ -216,8 +216,8 @@ fun LibraryScreen(
         }
     }
 
-    val libraryRefreshState = rememberPullToRefreshState()
     var libraryRefreshing by remember { mutableStateOf(false) }
+    val libraryRefreshState = rememberPullToRefreshState()
     PullToRefreshBox(
         isRefreshing = libraryRefreshing,
         state = libraryRefreshState,
@@ -352,15 +352,22 @@ fun LibraryScreen(
                     val tracks = currentSongsForSelection(context, source, tab, libraryVm, query, sortField, sortAsc)
                         .filter { it.id in selected.value }
                     scope.launch {
+                        var removedRemote = false
                         tracks.forEach { t ->
                             if (LocalLibrary.isLocal(t.id)) {
                                 LocalLibrary.tracks.firstOrNull { LocalLibrary.toTrack(it).id == t.id }
                                     ?.let { LocalLibrary.remove(context, it) }
                             } else if (t.id.startsWith(DownloadedTrack.PREFIX)) {
                                 DownloadManager.remove(context, t.id.removePrefix(DownloadedTrack.PREFIX))
+                            } else {
+                                runCatching { CoreClient.io { like(t.id, false) } }
+                                    .onSuccess { removedRemote = true }
                             }
                         }
                         runCatching { LocalLibrary.refresh(context) }
+                        if (removedRemote && (LibSource.values()[source] == LibSource.YOUTUBE || LibSource.values()[source] == LibSource.ALL)) {
+                            libraryVm.retry()
+                        }
                         selected.value = mutableSetOf()
                     }
                 },

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -295,10 +297,54 @@ fun CardRow(
 }
 
 @Composable
+fun BigSongCard(
+    track: Track,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(176.dp)
+            .clickable(onClick = onClick)
+    ) {
+        ThumbImage(
+            thumbs = track.thumbs,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(12.dp)),
+            minPx = 320
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = track.title,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            lineHeight = 19.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        val artists = track.artists.joinToString(", ") { it.name }
+        if (artists.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = artists,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 fun ShelfBlock(
     shelf: Shelf,
     onOpen: (com.ytmrs.core.Target) -> Unit,
-    onPlay: (List<Track>, Int) -> Unit
+    onPlay: (List<Track>, Int) -> Unit,
+    largeSongs: Boolean = false
 ) {
     Column(Modifier.fillMaxWidth()) {
         shelf.strapline?.let { strap ->
@@ -313,9 +359,22 @@ fun ShelfBlock(
         SectionTitle(shelf.title)
         when (val kind = shelf.kind) {
             is ShelfKind.Cards -> CardRow(kind.cards, onOpen)
-            is ShelfKind.Songs -> Column {
-                kind.tracks.forEachIndexed { i, track ->
-                    TrackRow(track, index = i + 1, onClick = { onPlay(kind.tracks, i) })
+            is ShelfKind.Songs -> {
+                if (largeSongs) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        itemsIndexed(kind.tracks) { i, track ->
+                            BigSongCard(track, onClick = { onPlay(kind.tracks, i) })
+                        }
+                    }
+                } else {
+                    Column {
+                        kind.tracks.forEachIndexed { i, track ->
+                            TrackRow(track, index = i + 1, onClick = { onPlay(kind.tracks, i) })
+                        }
+                    }
                 }
             }
         }

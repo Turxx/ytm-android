@@ -27,7 +27,6 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -56,8 +55,8 @@ fun HomeScreen(
 ) {
     LaunchedEffect(Unit) { vm.refreshRecents() }
 
-    val refreshState = rememberPullToRefreshState()
     var refreshing by remember { mutableStateOf(false) }
+    val refreshState = rememberPullToRefreshState()
     PullToRefreshBox(
         isRefreshing = refreshing,
         state = refreshState,
@@ -154,7 +153,7 @@ fun HomeScreen(
             }
         } else {
             items(vm.regionalShelves) { shelf ->
-                ShelfBlock(shelf, onOpen = onOpen, onPlay = onPlay)
+                ShelfBlock(shelf, onOpen = onOpen, onPlay = onPlay, largeSongs = true)
             }
         }
 
@@ -195,7 +194,7 @@ fun HomeScreen(
                     }
                 }
                 items(page.shelves) { shelf ->
-                    ShelfBlock(shelf, onOpen = onOpen, onPlay = onPlay)
+                    ShelfBlock(shelf, onOpen = onOpen, onPlay = onPlay, largeSongs = true)
                 }
                 if (page.continuation != null) {
                     item { MoreButton(vm.loadingMore, vm::loadMore) }
