@@ -10,7 +10,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 use crate::api::Api;
-use crate::types::{StreamInfo, VideoStream};
+use crate::types::{StreamInfo, VideoHls, VideoStream};
 
 /// The visionOS client's user agent and stream header (as ytm-rs sends it).
 pub const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
@@ -250,6 +250,40 @@ pub async fn hls_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
         bitrate: None,
         loudness_db: loudness(&resp, aac.unwrap_or(&Value::Null)),
         hls: true,
+    })
+}
+
+/// Resolves the HLS master manifest for `video_id`: every picture size and
+/// the AAC audio rendition. Used where visionOS file URLs are cut off at 1 MiB.
+pub async fn hls_video(api: &Api, video_id: &str) -> Result<VideoHls> {
+    let vd = api.visitor_data(false).await;
+    let resp = match player(&api.http(), video_id, &vd, &VISIONOS).await {
+        Ok(r) => r,
+        Err(e) if needs_account(&e) => return Err(e),
+        Err(e) => {
+            crate::log(&format!(
+                "visionOS player (video HLS): {e}; retrying with new visitor data"
+            ));
+            let vd = api.visitor_data(true).await;
+            player(&api.http(), video_id, &vd, &VISIONOS).await?
+        }
+    };
+    let url = resp["streamingData"]["hlsManifestUrl"]
+        .as_str()
+        .ok_or_else(|| anyhow!("no HLS manifest in visionOS player response"))?;
+    let formats = resp["streamingData"]["adaptiveFormats"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let duration_ms = formats
+        .iter()
+        .find_map(|f| f["approxDurationMs"].as_str()?.parse::<u64>().ok())
+        .unwrap_or(0);
+    crate::log(&format!("visionOS: {video_id} HLS video"));
+    Ok(VideoHls {
+        url: url.to_owned(),
+        user_agent: VISIONOS_UA.to_owned(),
+        duration_ms,
     })
 }
 

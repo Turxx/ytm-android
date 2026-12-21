@@ -10,6 +10,7 @@ import com.ytmrs.android.lyrics.LyricLine
 import com.ytmrs.android.lyrics.LyricsCoordinator
 import com.ytmrs.android.lyrics.LyricsSource
 import com.ytmrs.android.lyrics.SyncKind
+import com.ytmrs.core.StreamInfo
 import com.ytmrs.core.Track
 import com.ytmrs.core.Thumb
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.Inet4Address
@@ -119,68 +121,37 @@ object DownloadManager {
         scope.launch {
             var temp: File? = null
             try {
-                val stream = CoreClient.io { stream(videoId) }
-                Log.d("YtmDownload", "stream hls=${stream.hls} opus=${stream.opus} size=${stream.size} url=${stream.url.take(60)}")
                 val audioDir = File(dir(app), "audio").apply { mkdirs() }
-                val ext = if (stream.opus) "webm" else "m4a"
-                val target = File(audioDir, "$videoId.$ext")
                 val tmp = File(audioDir, "$videoId.part")
                 temp = tmp
-                var total = stream.size.toLong().takeIf { it > 0L } ?: -1L
-                var start = 0L
-                var copied = 0L
-                var lastTick = 0L
-                var stopRequested = false
-                // YouTube rejects requests without a bounded Range header.
-                tmp.outputStream().use { output ->
-                    while (true) {
-                        stopRequested = false
-                        val end = start + CHUNK - 1
-                        val request = Request.Builder()
-                            .url(stream.url)
-                            .header("User-Agent", stream.userAgent)
-                            .header("Accept-Encoding", "identity")
-                            .header("Range", "bytes=$start-$end")
-                            .build()
-                        val response = http.newCall(request).execute()
-                        var got = 0L
-                        response.use { resp ->
-                            Log.d("YtmDownload", "HTTP ${resp.code} from=$start final=${resp.request.url.host}")
-                            if (resp.code == 416) {
-                                stopRequested = true
-                                return@use
-                            }
-                            if (!resp.isSuccessful) {
-                                val body = runCatching { resp.body?.string()?.take(200) }.getOrNull()
-                                error("Server returned HTTP ${resp.code}${if (body.isNullOrBlank()) "" else ": $body"}")
-                            }
-                            resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
-                                ?.takeIf { it > 0L }?.let { if (total <= 0L) total = it }
-                            val input = resp.body?.byteStream() ?: error("Empty response")
-                            input.use {
-                                val buf = ByteArray(64 * 1024)
-                                while (true) {
-                                    val n = it.read(buf)
-                                    if (n <= 0) break
-                                    output.write(buf, 0, n)
-                                    got += n
-                                    copied += n
-                                    if (total > 0 && copied - lastTick > 256 * 1024) {
-                                        lastTick = copied
-                                        val pct = ((copied * 85) / total).toInt().coerceIn(0, 85)
-                                        _progress.value = _progress.value + (videoId to pct)
-                                    }
-                                }
-                            }
-                        }
-                        if (stopRequested) break
-                        start += got
-                        if (got == 0L) break
-                        if (total > 0 && start >= total) break
-                        if (got < CHUNK) break
-                    }
+                var ext = "m4a"
+                var codec = "AAC"
+                var bitrate = 0
+                var usedHls = false
+                // The file URL is tried first. Some mobile networks make YouTube
+                // refuse it after 1 MiB (HTTP 403). Then the HLS audio is used.
+                val stream = CoreClient.io { stream(videoId) }
+                Log.d("YtmDownload", "stream hls=${stream.hls} opus=${stream.opus} size=${stream.size}")
+                try {
+                    downloadProgressive(stream, tmp, videoId)
+                    ext = if (stream.opus) "webm" else "m4a"
+                    codec = if (stream.opus) "OPUS" else "AAC"
+                    bitrate = (stream.bitrate ?: 0uL).toInt()
+                } catch (e: Exception) {
+                    Log.w(
+                        "YtmDownload",
+                        "progressive failed: ${e.javaClass.simpleName}: ${e.message}; trying HLS"
+                    )
+                    runCatching { tmp.delete() }
+                    val hls = CoreClient.io { streamHls(videoId) }
+                    if (!hls.hls) error("No HLS stream for this song")
+                    Log.d("YtmDownload", "hls itag=${hls.itag} durationMs=${hls.durationMs}")
+                    ext = downloadHls(hls, tmp, videoId)
+                    codec = "AAC"
+                    bitrate = (hls.bitrate ?: 0uL).toInt()
+                    usedHls = true
                 }
-                if (copied == 0L) error("The server sent no audio data")
+                val target = File(audioDir, "$videoId.$ext")
                 if (target.exists()) target.delete()
                 if (!tmp.renameTo(target)) {
                     tmp.copyTo(target, overwrite = true)
@@ -229,14 +200,14 @@ object DownloadManager {
                     track = storedTrack,
                     file = target.absolutePath,
                     art = artPath,
-                    codec = if (stream.opus) "OPUS" else "AAC",
-                    bitrate = (stream.bitrate ?: 0uL).toInt(),
+                    codec = codec,
+                    bitrate = bitrate,
                     addedAt = System.currentTimeMillis()
                 )
                 _items.value = _items.value.filter { it.videoId != videoId } + entry
                 save(app)
                 _message.value = "Saved \"${track.title}\" to Downloads"
-                Log.d("YtmDownload", "done $videoId size=${target.length()} art=${artPath != null} lyrics=${lyrics != null}")
+                Log.d("YtmDownload", "done $videoId size=${target.length()} codec=$codec hls=$usedHls art=${artPath != null} lyrics=${lyrics != null}")
                 withContext(Dispatchers.Main) {
                     Toast.makeText(app, "Saved to Downloads", Toast.LENGTH_SHORT).show()
                 }
@@ -251,6 +222,175 @@ object DownloadManager {
                 _progress.value = _progress.value - videoId
             }
         }
+    }
+
+    /**
+     * Download a progressive googlevideo file in bounded byte ranges.
+     * YouTube refuses requests without a bounded Range header.
+     */
+    private fun downloadProgressive(stream: StreamInfo, tmp: File, videoId: String) {
+        var total = stream.size.toLong().takeIf { it > 0L } ?: -1L
+        var start = 0L
+        var copied = 0L
+        var lastTick = 0L
+        tmp.outputStream().use { output ->
+            while (true) {
+                val end = start + CHUNK - 1
+                val request = Request.Builder()
+                    .url(stream.url)
+                    .header("User-Agent", stream.userAgent)
+                    .header("Accept-Encoding", "identity")
+                    .header("Range", "bytes=$start-$end")
+                    .build()
+                val got = http.newCall(request).execute().use { resp ->
+                    Log.d("YtmDownload", "HTTP ${resp.code} from=$start host=${resp.request.url.host}")
+                    if (resp.code == 416) return@use 0L
+                    if (!resp.isSuccessful) {
+                        val body = runCatching { resp.body?.string()?.take(200) }.getOrNull()
+                        error("Server returned HTTP ${resp.code}${if (body.isNullOrBlank()) "" else ": $body"}")
+                    }
+                    resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                        ?.takeIf { it > 0L }?.let { if (total <= 0L) total = it }
+                    val input = resp.body?.byteStream() ?: error("Empty response")
+                    var gotInChunk = 0L
+                    input.use {
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = it.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            gotInChunk += n
+                            copied += n
+                            if (total > 0 && copied - lastTick > 256 * 1024) {
+                                lastTick = copied
+                                val pct = ((copied * 85) / total).toInt().coerceIn(0, 85)
+                                _progress.value = _progress.value + (videoId to pct)
+                            }
+                        }
+                    }
+                    gotInChunk
+                }
+                if (got == 0L) break
+                start += got
+                if (total > 0 && start >= total) break
+                if (got < CHUNK) break
+            }
+        }
+        if (copied == 0L) error("The server sent no audio data")
+        if (total > 0 && copied < total) error("The server sent only $copied of $total bytes")
+    }
+
+    /**
+     * Download the HLS audio playlist segments. Returns the file extension:
+     * aac for Apple packed audio, ts for MPEG-TS, m4a for fragmented MP4.
+     */
+    private fun downloadHls(info: StreamInfo, tmp: File, videoId: String): String {
+        val ua = info.userAgent
+        var playlistUrl: HttpUrl? = null
+        val playlistText: String
+        http.newCall(
+            Request.Builder().url(info.url).header("User-Agent", ua).build()
+        ).execute().use { resp ->
+            if (!resp.isSuccessful) error("HLS playlist returned HTTP ${resp.code}")
+            playlistUrl = resp.request.url
+            playlistText = resp.body?.string() ?: error("Empty HLS playlist")
+        }
+        val base = playlistUrl ?: error("No HLS playlist URL")
+        var mapUrl: String? = null
+        var encrypted = false
+        val segments = ArrayList<String>()
+        for (raw in playlistText.lineSequence()) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXT-X-MAP:")) {
+                playlistAttr(line, "URI")?.let { mapUrl = base.resolve(it)?.toString() }
+            } else if (line.startsWith("#EXT-X-KEY:") && !line.contains("METHOD=NONE")) {
+                encrypted = true
+            } else if (line.startsWith("#EXT-X-BYTERANGE")) {
+                error("HLS byte-range segments are not supported")
+            } else if (!line.startsWith("#")) {
+                val url = base.resolve(line)?.toString() ?: error("Bad HLS segment URL")
+                segments.add(url)
+            }
+        }
+        if (encrypted) error("This HLS audio stream is encrypted")
+        if (segments.isEmpty()) error("HLS playlist has no audio segments")
+        Log.d(
+            "YtmDownload",
+            "hls playlist segments=${segments.size} host=${base.host} map=${mapUrl != null}"
+        )
+        var kind = ""
+        val ext = tmp.outputStream().use { output ->
+            if (mapUrl != null) {
+                val mapBytes = fetchHlsPart(mapUrl!!, ua, "init")
+                output.write(mapBytes)
+                kind = detectHlsKind(mapBytes)
+            }
+            var done = 0
+            for ((i, url) in segments.withIndex()) {
+                val data = fetchHlsPart(url, ua, "segment ${i + 1}/${segments.size}")
+                if (i == 0 && mapUrl == null) kind = detectHlsKind(data)
+                if (kind == "adts") {
+                    // Apple packed audio: an ID3 tag, then ADTS AAC frames.
+                    val off = id3End(data)
+                    output.write(data, off, data.size - off)
+                } else {
+                    output.write(data)
+                }
+                done += 1
+                val pct = ((done * 85) / segments.size).coerceIn(0, 85)
+                _progress.value = _progress.value + (videoId to pct)
+            }
+            if (done == 0) error("No HLS audio data")
+            when (kind) {
+                "adts" -> "aac"
+                "ts" -> "ts"
+                else -> "m4a"
+            }
+        }
+        return ext
+    }
+
+    private fun fetchHlsPart(url: String, userAgent: String, label: String): ByteArray {
+        http.newCall(
+            Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .header("Accept-Encoding", "identity")
+                .build()
+        ).execute().use { resp ->
+            if (!resp.isSuccessful) error("HLS $label returned HTTP ${resp.code}")
+            return resp.body?.bytes() ?: error("Empty HLS $label")
+        }
+    }
+
+    /** Guess the HLS audio container from the first bytes of a segment. */
+    private fun detectHlsKind(data: ByteArray): String = when {
+        data.size >= 3 && data[0] == 'I'.code.toByte() &&
+            data[1] == 'D'.code.toByte() && data[2] == '3'.code.toByte() -> "adts"
+        data.size >= 189 && data[0] == 0x47.toByte() && data[188] == 0x47.toByte() -> "ts"
+        else -> "mp4"
+    }
+
+    /** End of the ID3 tag at the start of a segment, or 0 when there is none. */
+    private fun id3End(data: ByteArray): Int {
+        if (data.size < 10 || data[0] != 'I'.code.toByte() ||
+            data[1] != 'D'.code.toByte() || data[2] != '3'.code.toByte()
+        ) return 0
+        val size = ((data[6].toInt() and 0x7F) shl 21) or
+            ((data[7].toInt() and 0x7F) shl 14) or
+            ((data[8].toInt() and 0x7F) shl 7) or
+            (data[9].toInt() and 0x7F)
+        val footer = if ((data[5].toInt() and 0x10) != 0) 10 else 0
+        return (10 + size + footer).coerceAtMost(data.size)
+    }
+
+    /** A quoted attribute value from an HLS tag, e.g. URI="..." in EXT-X-MAP. */
+    private fun playlistAttr(tag: String, name: String): String? {
+        val marker = "$name=\""
+        val at = tag.indexOf(marker)
+        if (at < 0) return null
+        return tag.substring(at + marker.length).substringBefore('"')
     }
 
     fun remove(context: Context, videoId: String) {

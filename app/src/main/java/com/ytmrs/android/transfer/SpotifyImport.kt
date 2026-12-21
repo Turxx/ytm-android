@@ -5,11 +5,16 @@ import com.ytmrs.android.CoreClient
 import com.ytmrs.android.TrackJson
 import com.ytmrs.core.SearchFilter
 import com.ytmrs.core.Track
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.text.Normalizer
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 enum class MatchStatus(val label: String) {
     PENDING("Waiting"),
@@ -26,6 +31,12 @@ data class ImportEntry(
     val status: MatchStatus = MatchStatus.PENDING
 )
 
+/** A public Spotify playlist read from its share link (no login). */
+data class PublicSpotifyPlaylist(
+    val name: String,
+    val entries: List<ImportEntry>
+)
+
 /** One imported playlist stored on the phone. */
 data class ImportedPlaylist(
     val name: String,
@@ -38,6 +49,66 @@ data class ImportedPlaylist(
  * or a pasted "Artist - Title" list and matches the songs on YouTube Music.
  */
 object SpotifyImport {
+    private const val BROWSER_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    /** The playlist id from a public Spotify playlist link or URI. */
+    fun playlistId(link: String): String? {
+        val trimmed = link.trim()
+        if (trimmed.isEmpty()) return null
+        Regex("spotify:playlist:([A-Za-z0-9]+)").find(trimmed)?.let { return it.groupValues[1] }
+        Regex("open\\.spotify\\.com/(?:[A-Za-z-]+/)?playlist/([A-Za-z0-9]+)")
+            .find(trimmed)?.let { return it.groupValues[1] }
+        // A bare playlist id pasted on its own.
+        if (Regex("^[A-Za-z0-9]{16,40}$").matches(trimmed)) return trimmed
+        return null
+    }
+
+    /**
+     * Read a public Spotify playlist from its embed page. No Spotify login is
+     * needed. Private playlists and other links fail with a plain message.
+     */
+    suspend fun publicPlaylist(link: String): Result<PublicSpotifyPlaylist> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val id = playlistId(link) ?: error("Paste a public Spotify playlist link")
+                val url = "https://open.spotify.com/embed/playlist/$id"
+                val req = Request.Builder().url(url).header("User-Agent", BROWSER_UA).build()
+                val html = http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        error("Only public Spotify playlists work. Check the link (HTTP ${resp.code})")
+                    }
+                    resp.body?.string().orEmpty()
+                }
+                val data = Regex(
+                    "<script[^>]*id=\"__NEXT_DATA__\"[^>]*>(.*?)</script>",
+                    RegexOption.DOT_MATCHES_ALL
+                ).find(html)?.groupValues?.get(1)
+                    ?: error("Only public Spotify playlists work. Check the link.")
+                val entity = runCatching {
+                    JSONObject(data).optJSONObject("props")?.optJSONObject("pageProps")
+                        ?.optJSONObject("state")?.optJSONObject("data")?.optJSONObject("entity")
+                }.getOrNull() ?: error("Only public Spotify playlists work. Check the link.")
+                val title = entity.optString("name").ifBlank { entity.optString("title") }
+                    .ifBlank { "Spotify playlist" }
+                val list = entity.optJSONArray("trackList")
+                    ?: error("This playlist has no songs, or it is private.")
+                val entries = mutableListOf<ImportEntry>()
+                for (i in 0 until list.length()) {
+                    val t = list.optJSONObject(i) ?: continue
+                    val song = t.optString("title").trim()
+                    if (song.isBlank()) continue
+                    val artist = t.optString("subtitle").trim()
+                    entries.add(ImportEntry(song, artist, t.optLong("duration", 0L)))
+                }
+                if (entries.isEmpty()) error("No songs found in this playlist.")
+                PublicSpotifyPlaylist(title, entries)
+            }
+        }
 
     fun parse(text: String): List<ImportEntry> {
         val trimmed = text.trim()

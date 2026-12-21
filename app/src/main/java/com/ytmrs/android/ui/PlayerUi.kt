@@ -1,8 +1,12 @@
 package com.ytmrs.android.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +35,8 @@ import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
@@ -59,11 +65,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -77,6 +85,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +97,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.ytmrs.android.CoreClient
 import com.ytmrs.android.jam.JamManager
 import com.ytmrs.android.lyrics.LockLyricsActivity
@@ -103,6 +115,7 @@ import com.ytmrs.android.playback.VideoPrefs
 import com.ytmrs.android.playback.VideoQuality
 import com.ytmrs.core.Rating
 import com.ytmrs.core.Track
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -277,6 +290,7 @@ fun NowPlayingScreen(
     val translatingLyrics by LyricsCoordinator.translating.collectAsState()
     var showSources by remember { mutableStateOf(false) }
     var showQuality by remember { mutableStateOf(false) }
+    var fullscreen by remember { mutableStateOf(false) }
     val dlId = track.id.removePrefix(DownloadedTrack.PREFIX)
     val downloaded = downloads.any { it.videoId == dlId }
     val dlPercent = downloadProgress[dlId]
@@ -285,7 +299,8 @@ fun NowPlayingScreen(
     var dragValue by remember(track.id) { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
 
-    BackHandler(onBack = onCollapse)
+    BackHandler { if (fullscreen) fullscreen = false else onCollapse() }
+    LaunchedEffect(state.videoHeight) { if (state.videoHeight == 0) fullscreen = false }
 
     Box(Modifier.fillMaxSize()) {
     if (dynamicOn) {
@@ -374,21 +389,46 @@ fun NowPlayingScreen(
             Spacer(Modifier.height(12.dp))
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (state.videoHeight > 0) {
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                useController = false
-                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                setShutterBackgroundColor(android.graphics.Color.BLACK)
-                                player = playback.player
-                            }
-                        },
-                        update = { it.player = playback.player },
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
+                            .clip(RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!fullscreen) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    PlayerView(ctx).apply {
+                                        useController = false
+                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                                        player = playback.player
+                                    }
+                                },
+                                update = { it.player = playback.player },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (state.loading || (state.buffering && !state.playing)) {
+                                CircularProgressIndicator(color = Color.White)
+                            }
+                            IconButton(
+                                onClick = { fullscreen = true },
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(4.dp)
+                                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Fullscreen,
+                                    contentDescription = "Full screen",
+                                    tint = Color.White
+                                )
+                            }
+                        } else {
+                            Box(Modifier.fillMaxSize().background(Color.Black))
+                        }
+                    }
                 } else {
                     ThumbImage(
                         thumbs = track.thumbs,
@@ -756,6 +796,10 @@ fun NowPlayingScreen(
     }
     }
 
+    if (fullscreen && state.videoHeight > 0) {
+        FullscreenVideo(playback = playback, track = track, onExit = { fullscreen = false })
+    }
+
     if (showQueue) {
         QueueSheet(playback, onDismiss = { showQueue = false })
     }
@@ -866,6 +910,164 @@ fun NowPlayingScreen(
                 TextButton(onClick = { showSources = false }) { Text("Close") }
             }
         )
+    }
+}
+
+/** Find the activity behind a Compose context. */
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/** Full-screen video with play/pause, seek bar and next, like a video player. */
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun FullscreenVideo(playback: PlaybackManager, track: Track, onExit: () -> Unit) {
+    val state = playback.state
+    val context = LocalContext.current
+    val view = LocalView.current
+    var controls by remember { mutableStateOf(true) }
+    var dragging by remember { mutableStateOf(false) }
+    var dragValue by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(controls, state.playing) {
+        if (controls && state.playing) {
+            delay(3000)
+            controls = false
+        }
+    }
+    DisposableEffect(Unit) {
+        val window = view.context.findActivity()?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { controls = !controls }
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    player = playback.player
+                }
+            },
+            update = { it.player = playback.player },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (state.loading || (state.buffering && !state.playing)) {
+            CircularProgressIndicator(
+                modifier = Modifier.align(Alignment.Center),
+                color = Color.White
+            )
+        }
+        if (controls) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(Color.Black.copy(alpha = 0.5f))
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onExit) {
+                    Icon(
+                        imageVector = Icons.Rounded.FullscreenExit,
+                        contentDescription = "Exit full screen",
+                        tint = Color.White
+                    )
+                }
+                Text(
+                    text = track.title,
+                    modifier = Modifier.weight(1f),
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = VideoPrefs.get(context).label,
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(end = 12.dp)
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .background(Color.Black.copy(alpha = 0.5f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                val duration = state.durationMs.coerceAtLeast(0L)
+                val shown = if (dragging) dragValue.toLong() else state.positionMs.coerceAtLeast(0L)
+                Slider(
+                    value = shown.toFloat().coerceIn(0f, duration.coerceAtLeast(1L).toFloat()),
+                    onValueChange = {
+                        dragging = true
+                        dragValue = it
+                    },
+                    onValueChangeFinished = {
+                        playback.seekTo(dragValue.toLong())
+                        dragging = false
+                    },
+                    valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                    )
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        playback.togglePlayPause()
+                        controls = true
+                    }) {
+                        Icon(
+                            imageVector = if (state.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (state.playing) "Pause" else "Play",
+                            tint = Color.White
+                        )
+                    }
+                    Text(
+                        text = formatMs(shown),
+                        color = Color.White,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = " / ${formatMs(duration)}",
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = {
+                        playback.skipNext()
+                        controls = true
+                    }) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Next",
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

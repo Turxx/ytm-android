@@ -30,6 +30,7 @@ import com.ytmrs.android.local.LocalLibrary
 import com.ytmrs.android.lyrics.LyricsCoordinator
 import com.ytmrs.core.StreamInfo
 import com.ytmrs.core.Track
+import com.ytmrs.core.VideoHls
 import com.ytmrs.core.VideoStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -105,6 +106,8 @@ class PlaybackManager private constructor(app: Context) {
     private var tickerJob: Job? = null
     /** HLS was already tried for the current song. */
     private var hlsTried = false
+    /** The HLS video was already tried for the current song. */
+    private var videoHlsTried = false
     /** Resume state for the track restored after a process restart. */
     private var resumeMs = 0L
     private var resumeTrackId: String? = null
@@ -450,6 +453,7 @@ class PlaybackManager private constructor(app: Context) {
         val gen = ++generation
         resolveJob?.cancel()
         hlsTried = false
+        videoHlsTried = false
         player.stop()
         state = state.copy(
             queue = playQueue,
@@ -481,15 +485,29 @@ class PlaybackManager private constructor(app: Context) {
                         CoreClient.io { videoStream(track.id, VideoPrefs.maxHeight(context).toUInt()) }
                     } catch (e: Exception) {
                         if (gen != generation) return@launch
-                        // Video did not resolve: play the song audio instead.
-                        videoMode = false
-                        state = state.copy(videoMode = false)
+                        // Video did not resolve: stay in video mode and try HLS.
                         android.util.Log.w("YtmVideo", "video failed: ${e.message}")
                         null
                     }
                     if (video != null) {
                         if (gen != generation) return@launch
                         playVideo(track, video)
+                        return@launch
+                    }
+                    try {
+                        val hls = CoreClient.io { videoHls(track.id) }
+                        if (gen != generation) return@launch
+                        videoHlsTried = true
+                        playVideoHls(track, hls)
+                        return@launch
+                    } catch (e: Exception) {
+                        if (gen != generation) return@launch
+                        state = state.copy(
+                            loading = false,
+                            playing = false,
+                            buffering = false,
+                            error = e.message ?: "Could not play this video"
+                        )
                         return@launch
                     }
                 }
@@ -544,6 +562,7 @@ class PlaybackManager private constructor(app: Context) {
                     .build()
             )
             .build()
+        videoMode = false
         videoHeight = 0
         state = state.copy(
             loading = false,
@@ -551,6 +570,7 @@ class PlaybackManager private constructor(app: Context) {
             playing = false,
             durationMs = durationMs,
             error = null,
+            videoMode = false,
             videoHeight = 0
         )
         player.setMediaItem(item)
@@ -660,6 +680,87 @@ class PlaybackManager private constructor(app: Context) {
         maybeAutoplay(track)
     }
 
+    /** Play a song's video from its HLS manifest, keeping the video page open. */
+    private fun playVideoHls(track: Track, hls: VideoHls) {
+        val artwork = track.thumbs
+            .maxByOrNull { it.width.toLong() * it.height.toLong() }
+            ?.url
+        val metadata = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artists.joinToString(", ") { it.name })
+            .setArtworkUri(artwork?.let(Uri::parse))
+            .build()
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(hls.userAgent)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
+        val maxHeight = VideoPrefs.maxHeight(context).takeIf { it > 0 } ?: 1080
+        // HLS adapts to the network; this only limits the largest picture.
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setMaxVideoSize(Int.MAX_VALUE, maxHeight)
+            .build()
+        val item = MediaItem.Builder()
+            .setUri(Uri.parse(hls.url))
+            .setMediaId(track.id)
+            .setMediaMetadata(metadata)
+            .build()
+        android.util.Log.d("YtmVideo", "playVideoHls host=${Uri.parse(hls.url).host} maxHeight=$maxHeight")
+        val source = HlsMediaSource.Factory(http).createMediaSource(item)
+        val durationMs = hls.durationMs.toLong().takeIf { it > 0L } ?: state.durationMs
+        if (videoHeight <= 0) videoHeight = 1
+        state = state.copy(
+            loading = false,
+            buffering = true,
+            playing = false,
+            durationMs = durationMs,
+            error = null,
+            videoMode = true,
+            videoHeight = videoHeight
+        )
+        player.setMediaSource(source)
+        player.prepare()
+        val resumeAt = if (resumeTrackId == track.id) resumeMs else 0L
+        resumeMs = 0L
+        resumeTrackId = null
+        if (resumeAt > 0) player.seekTo(resumeAt)
+        val pause = remotePause
+        remotePause = null
+        if (pause == true) {
+            player.playWhenReady = false
+            player.pause()
+        } else {
+            player.play()
+        }
+        publish()
+        maybeAutoplay(track)
+    }
+
+    /** Reload the current video through HLS, keeping the playhead and video page. */
+    private fun retryVideoHls(track: Track) {
+        val gen = ++generation
+        resolveJob?.cancel()
+        player.stop()
+        state = state.copy(loading = true, buffering = false, playing = false, error = null)
+        resolveJob = scope.launch {
+            try {
+                val hls = CoreClient.io { videoHls(track.id) }
+                if (gen != generation) return@launch
+                playVideoHls(track, hls)
+            } catch (e: Exception) {
+                if (gen == generation) {
+                    state = state.copy(
+                        loading = false,
+                        buffering = false,
+                        playing = false,
+                        error = e.message ?: "Could not play this video"
+                    )
+                }
+            }
+        }
+    }
+
     /** Play a song from the phone (MediaStore or a SAF folder). */
     private fun playLocal(track: Track) {
         val uri = LocalLibrary.uriFor(context, track.id)
@@ -684,6 +785,7 @@ class PlaybackManager private constructor(app: Context) {
                     .build()
             )
             .build()
+        videoMode = false
         videoHeight = 0
         state = state.copy(
             loading = false,
@@ -691,6 +793,7 @@ class PlaybackManager private constructor(app: Context) {
             playing = false,
             durationMs = durationMs,
             error = null,
+            videoMode = false,
             videoHeight = 0
         )
         player.setMediaItem(item)
@@ -725,6 +828,10 @@ class PlaybackManager private constructor(app: Context) {
                     .setArtworkUri(artwork?.let(Uri::parse))
                     .build()
             )
+            .build()
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
             .build()
         val source = if (stream.hls) {
             val hlsHttp = DefaultHttpDataSource.Factory()
@@ -820,13 +927,21 @@ class PlaybackManager private constructor(app: Context) {
             "playback error videoMode=$videoMode videoHeight=$videoHeight: ${error.errorCodeName} " +
                 "${error.cause?.javaClass?.simpleName}: ${error.cause?.message}"
         )
-        if (videoMode && videoHeight > 0 && !LocalLibrary.isLocal(track.id)) {
-            // Video failed: fall back to the song audio at the same spot.
+        if (videoMode && !LocalLibrary.isLocal(track.id) && !DownloadManager.isDownloaded(context, track.id)) {
+            // Stay on the video page: try the HLS video instead of switching to the song.
+            if (videoHlsTried) {
+                state = state.copy(
+                    playing = false,
+                    buffering = false,
+                    loading = false,
+                    error = error.localizedMessage ?: "Could not play this video"
+                )
+                return
+            }
+            videoHlsTried = true
             resumeMs = player.currentPosition.coerceAtLeast(0L)
             resumeTrackId = track.id
-            videoMode = false
-            state = state.copy(videoMode = false, videoHeight = 0)
-            resolveAndPlay()
+            retryVideoHls(track)
             return
         }
         if (LocalLibrary.isLocal(track.id) || DownloadManager.isDownloaded(context, track.id)) {
@@ -872,6 +987,12 @@ class PlaybackManager private constructor(app: Context) {
 
     private fun publish() {
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: state.durationMs
+        if (videoMode) {
+            val fmt = player.videoFormat
+            if (fmt != null && fmt.sampleMimeType?.startsWith("video/") == true && fmt.height > 0) {
+                videoHeight = fmt.height
+            }
+        }
         state = state.copy(
             queue = playQueue,
             index = index,

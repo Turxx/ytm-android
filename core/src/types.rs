@@ -289,6 +289,17 @@ pub struct StreamInfo {
     pub hls: bool,
 }
 
+/// The HLS manifest for a song's video (video and audio), used where the
+/// visionOS file URLs are cut off at 1 MiB.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct VideoHls {
+    /// The HLS master playlist URL.
+    pub url: String,
+    /// The User-Agent the requests must send.
+    pub user_agent: String,
+    pub duration_ms: u64,
+}
+
 /// A resolved video stream for one song.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct VideoStream {

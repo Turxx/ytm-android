@@ -432,7 +432,7 @@ fun SettingsScreen(homeVm: HomeViewModel) {
         item {
             SettingsSection("SPOTIFY IMPORT") {
                 Text(
-                    text = "Import a playlist from an Exportify CSV file or a pasted \"Artist - Title\" list. Songs are matched on YouTube Music.",
+                    text = "Import a playlist from an Exportify CSV file or a pasted \"Artist - Title\" list. For a public Spotify playlist, paste its link in Library > Spotify. Songs are matched on YouTube Music.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp
                 )

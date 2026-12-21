@@ -24,6 +24,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        UpdateChecker.onResume(this)
+    }
 }
 
 @Preview

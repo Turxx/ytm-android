@@ -334,6 +334,14 @@ impl YtmClient {
             .map_err(Into::into)
     }
 
+    /// The HLS master manifest for a song's video (all picture sizes and the
+    /// audio track), for networks that cut the visionOS file URLs off at 1 MiB.
+    pub async fn video_hls(&self, video_id: String) -> Result<VideoHls, CoreError> {
+        crate::player::hls_video(&self.api, &video_id)
+            .await
+            .map_err(Into::into)
+    }
+
     /// The next page of an artist's release shelf ("Show more").
     pub async fn artist_releases(
         &self,

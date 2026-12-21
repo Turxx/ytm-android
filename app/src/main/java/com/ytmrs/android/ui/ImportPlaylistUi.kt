@@ -7,16 +7,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -506,5 +511,182 @@ fun PlaylistImportDialog(playback: PlaybackManager, onDismiss: () -> Unit) {
                 TextButton(onClick = { fixIndex = -1 }) { Text("Cancel") }
             }
         )
+    }
+}
+
+/**
+ * Library section for songs from public Spotify playlists. Paste a public
+ * playlist link (no Spotify login needed), match the songs on YouTube Music
+ * and keep the playlist on the phone.
+ */
+@Composable
+fun SpotifyView(playback: PlaybackManager, onPlay: (List<Track>, Int) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var link by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var playlists by remember { mutableStateOf(ImportedPlaylists.load(context)) }
+    var openAt by remember { mutableStateOf<Long?>(null) }
+
+    fun importLink() {
+        if (link.isBlank() || busy) return
+        busy = true
+        error = null
+        progress = "Reading playlist…"
+        scope.launch {
+            try {
+                val pub = SpotifyImport.publicPlaylist(link).getOrThrow()
+                progress = "Matching 0 / ${pub.entries.size}"
+                val matched = SpotifyImport.match(pub.entries) { done, total ->
+                    progress = "Matching $done / $total"
+                }
+                val tracks = matched.mapNotNull { it.match }.distinctBy { it.id }
+                if (tracks.isEmpty()) {
+                    error = "No songs from this playlist were found on YouTube Music"
+                } else {
+                    val added = ImportedPlaylists.add(
+                        context,
+                        pub.name.ifBlank { "Spotify playlist" }.take(60),
+                        tracks
+                    )
+                    playlists = ImportedPlaylists.load(context)
+                    openAt = added.createdAt
+                    link = ""
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "Could not import this playlist"
+            } finally {
+                busy = false
+                progress = ""
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "SONGS FROM SPOTIFY",
+            color = MaterialTheme.colorScheme.primary,
+            fontSize = 11.sp,
+            letterSpacing = 1.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Paste a public Spotify playlist link. No Spotify login is needed. Songs are matched on YouTube Music. Up to 100 songs are read.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = link,
+            onValueChange = {
+                link = it
+                error = null
+            },
+            label = { Text("Spotify playlist link") },
+            placeholder = { Text("https://open.spotify.com/playlist/…", fontSize = 12.sp) },
+            singleLine = true,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = { importLink() },
+                enabled = link.isNotBlank() && !busy
+            ) { Text("Import playlist") }
+            if (busy) {
+                Spacer(Modifier.width(10.dp))
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(progress, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+            }
+        }
+        error?.let {
+            Spacer(Modifier.height(6.dp))
+            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(10.dp))
+        if (playlists.isEmpty() && !busy) {
+            Text(
+                text = "No Spotify playlists yet.\nPaste a public playlist link above to add its songs.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                lineHeight = 18.sp
+            )
+            return@Column
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            itemsIndexed(playlists, key = { _, p -> p.createdAt }) { _, p ->
+                val open = openAt == p.createdAt
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { openAt = if (open) null else p.createdAt }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = p.name,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${p.tracks.size} songs · ${if (open) "tap to hide" else "tap to show"}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp
+                        )
+                    }
+                    TextButton(onClick = { playback.play(p.tracks, 0) }) { Text("Play") }
+                    TextButton(onClick = {
+                        ImportedPlaylists.remove(context, p.createdAt)
+                        playlists = ImportedPlaylists.load(context)
+                        if (open) openAt = null
+                    }) { Text("Remove") }
+                }
+                if (open) {
+                    p.tracks.forEachIndexed { i, track ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPlay(p.tracks, i) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ThumbImage(track.thumbs, Modifier.size(40.dp), minPx = 120)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = track.artists.joinToString(", ") { it.name },
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+            }
+        }
     }
 }

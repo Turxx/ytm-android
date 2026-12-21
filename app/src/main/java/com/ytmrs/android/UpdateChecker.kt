@@ -58,6 +58,8 @@ object UpdateChecker {
     private val _downloadState = MutableStateFlow<DownloadState>(DownloadState.Idle)
     val downloadState: StateFlow<DownloadState> = _downloadState.asStateFlow()
 
+    private var waitingInstallPermission = false
+
     /**
      * Returns an [UpdateInfo] when a newer release exists, or null when the app
      * is up to date or the check failed.
@@ -180,6 +182,7 @@ object UpdateChecker {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val pm = context.packageManager
             if (!pm.canRequestPackageInstalls()) {
+                waitingInstallPermission = true
                 val intent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:${context.packageName}")
@@ -188,12 +191,29 @@ object UpdateChecker {
                 return
             }
         }
+        waitingInstallPermission = false
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(intent)
+    }
+
+    /**
+     * Called when the app returns to the foreground. If the user just enabled
+     * install permission, continue with the installer for the downloaded APK.
+     */
+    fun onResume(context: Context) {
+        if (!waitingInstallPermission) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            return
+        }
+        waitingInstallPermission = false
+        val ready = _downloadState.value as? DownloadState.Ready ?: return
+        install(context, ready.file)
     }
 
     private fun isNewer(remote: String, current: String): Boolean {

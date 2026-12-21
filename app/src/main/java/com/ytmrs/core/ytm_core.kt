@@ -777,6 +777,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -849,6 +851,8 @@ internal interface UniffiLib : Library {
     fun uniffi_ytm_core_fn_method_ytmclient_stream_hls(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,
     ): Long
     fun uniffi_ytm_core_fn_method_ytmclient_suggestions(`ptr`: Pointer,`input`: RustBuffer.ByValue,
+    ): Long
+    fun uniffi_ytm_core_fn_method_ytmclient_video_hls(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,
     ): Long
     fun uniffi_ytm_core_fn_method_ytmclient_video_stream(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,`maxHeight`: Int,
     ): Long
@@ -1020,6 +1024,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ytm_core_checksum_method_ytmclient_suggestions(
     ): Short
+    fun uniffi_ytm_core_checksum_method_ytmclient_video_hls(
+    ): Short
     fun uniffi_ytm_core_checksum_method_ytmclient_video_stream(
     ): Short
     fun uniffi_ytm_core_checksum_constructor_ytmclient_new(
@@ -1117,6 +1123,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ytm_core_checksum_method_ytmclient_suggestions() != 41191.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ytm_core_checksum_method_ytmclient_video_hls() != 53220.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ytm_core_checksum_method_ytmclient_video_stream() != 45865.toShort()) {
@@ -1652,6 +1661,12 @@ public interface YtmClientInterface {
      * Search terms and likely hits for `input`.
      */
     suspend fun `suggestions`(`input`: kotlin.String): Suggestions
+    
+    /**
+     * The HLS master manifest for a song's video (all picture sizes and the
+     * audio track), for networks that cut the visionOS file URLs off at 1 MiB.
+     */
+    suspend fun `videoHls`(`videoId`: kotlin.String): VideoHls
     
     /**
      * A playable video stream for a song or video id. `max_height` limits the
@@ -2306,6 +2321,31 @@ open class YtmClient: Disposable, AutoCloseable, YtmClientInterface {
         { future -> UniffiLib.INSTANCE.ffi_ytm_core_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeSuggestions.lift(it) },
+        // Error FFI converter
+        CoreException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * The HLS master manifest for a song's video (all picture sizes and the
+     * audio track), for networks that cut the visionOS file URLs off at 1 MiB.
+     */
+    @Throws(CoreException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `videoHls`(`videoId`: kotlin.String) : VideoHls {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_ytm_core_fn_method_ytmclient_video_hls(
+                thisPtr,
+                FfiConverterString.lower(`videoId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_ytm_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_ytm_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_ytm_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeVideoHls.lift(it) },
         // Error FFI converter
         CoreException.ErrorHandler,
     )
@@ -3266,6 +3306,52 @@ public object FfiConverterTypeTrack: FfiConverterRustBuffer<Track> {
             FfiConverterBoolean.write(value.`musicVideo`, buf)
             FfiConverterBoolean.write(value.`video`, buf)
             FfiConverterBoolean.write(value.`explicit`, buf)
+    }
+}
+
+
+
+/**
+ * The HLS manifest for a song's video (video and audio), used where the
+ * visionOS file URLs are cut off at 1 MiB.
+ */
+data class VideoHls (
+    /**
+     * The HLS master playlist URL.
+     */
+    var `url`: kotlin.String, 
+    /**
+     * The User-Agent the requests must send.
+     */
+    var `userAgent`: kotlin.String, 
+    var `durationMs`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeVideoHls: FfiConverterRustBuffer<VideoHls> {
+    override fun read(buf: ByteBuffer): VideoHls {
+        return VideoHls(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: VideoHls) = (
+            FfiConverterString.allocationSize(value.`url`) +
+            FfiConverterString.allocationSize(value.`userAgent`) +
+            FfiConverterULong.allocationSize(value.`durationMs`)
+    )
+
+    override fun write(value: VideoHls, buf: ByteBuffer) {
+            FfiConverterString.write(value.`url`, buf)
+            FfiConverterString.write(value.`userAgent`, buf)
+            FfiConverterULong.write(value.`durationMs`, buf)
     }
 }
 

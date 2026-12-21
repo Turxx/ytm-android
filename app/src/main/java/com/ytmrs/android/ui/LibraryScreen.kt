@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -127,10 +129,11 @@ fun LibraryScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("YouTube Music", "On this phone", "Downloads").forEachIndexed { i, label ->
+            listOf("YouTube Music", "On this phone", "Downloads", "Spotify").forEachIndexed { i, label ->
                 FilterChip(
                     selected = source == i,
                     onClick = { source = i },
@@ -144,7 +147,9 @@ fun LibraryScreen(
                 )
             }
         }
-        if (source == 2) {
+        if (source == 3) {
+            SpotifyView(playback = playback, onPlay = onPlay)
+        } else if (source == 2) {
             DownloadsView(playback = playback, onPlay = onPlay)
         } else if (source == 1) {
             LocalLibraryView(playback = playback, onPlay = onPlay)
