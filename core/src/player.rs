@@ -172,9 +172,12 @@ pub async fn resolve_video(api: &Api, video_id: &str, max_height: u32) -> Result
     let audio_url = if is_muxed {
         None
     } else {
-        let aac = audio_format(adaptive, 140).or_else(|| audio_format(adaptive, 251));
+        // Best audio for the video: Opus (251) first, then AAC (140), then HE-AAC (139).
+        let audio = audio_format(adaptive, 251)
+            .or_else(|| audio_format(adaptive, 140))
+            .or_else(|| audio_format(adaptive, 139));
         Some(
-            aac.and_then(|a| a["url"].as_str())
+            audio.and_then(|a| a["url"].as_str())
                 .ok_or_else(|| anyhow!("video has no audio stream to pair with"))?
                 .to_owned(),
         )

@@ -954,8 +954,12 @@ class PlaybackManager private constructor(app: Context) {
             return
         }
         if (!hlsTried) {
-            // The progressive file URL was refused or cut off: try HLS once.
+            // The progressive file URL was refused or cut off: try HLS once,
+            // and keep the playhead so the song does not start again.
             hlsTried = true
+            resumeMs = maxOf(player.currentPosition, state.positionMs).coerceAtLeast(0L)
+            resumeTrackId = track.id
+            android.util.Log.d("YtmVideo", "audio HLS fallback at ${resumeMs}ms")
             val gen = ++generation
             resolveJob?.cancel()
             state = state.copy(loading = true, buffering = false, playing = false)
