@@ -27,8 +27,15 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +48,7 @@ import com.ytmrs.core.Target
 import com.ytmrs.core.Track
 
 @Composable
+@androidx.compose.material3.ExperimentalMaterial3Api
 fun HomeScreen(
     vm: HomeViewModel,
     onOpen: (Target) -> Unit,
@@ -48,6 +56,17 @@ fun HomeScreen(
 ) {
     LaunchedEffect(Unit) { vm.refreshRecents() }
 
+    val refreshState = rememberPullToRefreshState()
+    var refreshing by remember { mutableStateOf(false) }
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        state = refreshState,
+        onRefresh = {
+            refreshing = true
+            vm.refresh()
+            refreshing = false
+        }
+    ) {
     LazyColumn(Modifier.fillMaxSize()) {
         item { HomeHeader(vm) }
         item {
@@ -184,6 +203,7 @@ fun HomeScreen(
             }
         }
         item { Spacer(Modifier.height(16.dp)) }
+    }
     }
 }
 

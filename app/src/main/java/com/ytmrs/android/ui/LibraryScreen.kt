@@ -63,6 +63,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -146,6 +148,7 @@ internal object LibraryUiPrefs {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+@androidx.compose.material3.ExperimentalMaterial3Api
 fun LibraryScreen(
     accountVm: AccountViewModel,
     libraryVm: LibraryViewModel,
@@ -213,6 +216,22 @@ fun LibraryScreen(
         }
     }
 
+    val libraryRefreshState = rememberPullToRefreshState()
+    var libraryRefreshing by remember { mutableStateOf(false) }
+    PullToRefreshBox(
+        isRefreshing = libraryRefreshing,
+        state = libraryRefreshState,
+        onRefresh = {
+            libraryRefreshing = true
+            scope.launch {
+                runCatching { LocalLibrary.refresh(context) }
+                if (LibSource.values()[source] == LibSource.YOUTUBE || LibSource.values()[source] == LibSource.ALL) {
+                    libraryVm.retry()
+                }
+                libraryRefreshing = false
+            }
+        }
+    ) {
     Column(Modifier.fillMaxSize()) {
         // Header
         Row(
@@ -320,29 +339,32 @@ fun LibraryScreen(
                     val tracks = currentSongsForSelection(context, source, tab, libraryVm, query, sortField, sortAsc)
                         .filter { it.id in selected.value }
                     tracks.forEach { playback.addToQueue(it, next = true) }
-                    selected.value.clear()
+                    selected.value = mutableSetOf()
                 },
                 onAddToPlaylist = { showNewPlaylistDialog = true },
                 onDownload = {
                     val tracks = currentSongsForSelection(context, source, tab, libraryVm, query, sortField, sortAsc)
                         .filter { it.id in selected.value }
                     tracks.forEach { DownloadManager.download(context, it) }
-                    selected.value.clear()
+                    selected.value = mutableSetOf()
                 },
                 onDelete = {
                     val tracks = currentSongsForSelection(context, source, tab, libraryVm, query, sortField, sortAsc)
                         .filter { it.id in selected.value }
-                    tracks.forEach { t ->
-                        if (LocalLibrary.isLocal(t.id)) {
-                            LocalLibrary.tracks.firstOrNull { LocalLibrary.toTrack(it).id == t.id }
-                                ?.let { LocalLibrary.remove(context, it) }
-                        } else if (t.id.startsWith(DownloadedTrack.PREFIX)) {
-                            DownloadManager.remove(context, t.id.removePrefix(DownloadedTrack.PREFIX))
+                    scope.launch {
+                        tracks.forEach { t ->
+                            if (LocalLibrary.isLocal(t.id)) {
+                                LocalLibrary.tracks.firstOrNull { LocalLibrary.toTrack(it).id == t.id }
+                                    ?.let { LocalLibrary.remove(context, it) }
+                            } else if (t.id.startsWith(DownloadedTrack.PREFIX)) {
+                                DownloadManager.remove(context, t.id.removePrefix(DownloadedTrack.PREFIX))
+                            }
                         }
+                        runCatching { LocalLibrary.refresh(context) }
+                        selected.value = mutableSetOf()
                     }
-                    selected.value.clear()
                 },
-                onClear = { selected.value.clear() }
+                onClear = { selected.value = mutableSetOf() }
             )
         }
 
@@ -371,6 +393,7 @@ fun LibraryScreen(
                 )
             }
         }
+    }
     }
 
     if (showPlusSheet) {
@@ -455,7 +478,7 @@ fun LibraryScreen(
                     val selectedTracks = currentSongsForSelection(context, source, tab, libraryVm, query, sortField, sortAsc)
                         .filter { it.id in selected.value }
                     ImportedPlaylists.add(context, name, selectedTracks.ifEmpty { emptyList() })
-                    selected.value.clear()
+                    selected.value = mutableSetOf()
                     newPlaylistName = ""
                     showNewPlaylistDialog = false
                 }) { Text("Create") }

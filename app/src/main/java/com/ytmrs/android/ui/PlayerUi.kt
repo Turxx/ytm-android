@@ -68,6 +68,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -106,6 +107,7 @@ import com.ytmrs.android.lyrics.LockLyricsActivity
 import com.ytmrs.android.lyrics.LyricsCoordinator
 import com.ytmrs.android.lyrics.LyricsStatus
 import com.ytmrs.android.downloads.DownloadManager
+import com.ytmrs.android.transfer.ImportedPlaylists
 import com.ytmrs.android.downloads.DownloadedTrack
 import com.ytmrs.android.local.LocalLibrary
 import com.ytmrs.android.lyrics.NowPlayingSmoothLine
@@ -1076,8 +1078,11 @@ private fun FullscreenVideo(playback: PlaybackManager, track: Track, onExit: () 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QueueSheet(playback: PlaybackManager, onDismiss: () -> Unit) {
+    val context = LocalContext.current
     val state = playback.state
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var playlistTrack by remember { mutableStateOf<com.ytmrs.core.Track?>(null) }
+    var playlistName by remember { mutableStateOf("") }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1156,16 +1161,69 @@ private fun QueueSheet(playback: PlaybackManager, onDismiss: () -> Unit) {
                             )
                         }
                     }
-                    IconButton(onClick = { playback.removeAt(i) }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Remove from queue",
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!LocalLibrary.isLocal(track.id)) {
+                            val dlId = track.id.removePrefix(DownloadedTrack.PREFIX)
+                            val downloaded = DownloadManager.items.value.any { it.videoId == dlId }
+                            IconButton(onClick = {
+                                if (!downloaded) DownloadManager.download(context, track)
+                            }) {
+                                Icon(
+                                    imageVector = if (downloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                    contentDescription = if (downloaded) "Downloaded" else "Download",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        TextButton(onClick = {
+                            playlistTrack = track
+                            playlistName = track.title
+                        }) {
+                            Text("Save", fontSize = 11.sp)
+                        }
+                        IconButton(onClick = { playback.removeAt(i) }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Remove from queue",
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
         }
+    if (playlistTrack != null) {
+        AlertDialog(
+            onDismissRequest = { playlistTrack = null },
+            title = { Text("New playlist") },
+            text = {
+                OutlinedTextField(
+                    value = playlistName,
+                    onValueChange = { playlistName = it },
+                    label = { Text("Playlist name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val track = playlistTrack
+                    if (track != null) {
+                        ImportedPlaylists.add(
+                            context,
+                            playlistName.trim().ifBlank { track.title },
+                            listOf(track)
+                        )
+                    }
+                    playlistTrack = null
+                    playlistName = ""
+                }) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistTrack = null }) { Text("Cancel") }
+            }
+        )
+    }
     }
 }
