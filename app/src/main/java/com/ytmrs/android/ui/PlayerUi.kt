@@ -665,6 +665,10 @@ fun NowPlayingScreen(
             }
             Spacer(Modifier.height(8.dp))
 
+            // Prax: dancing companion, next-song ideas and song requests by voice.
+            CompanionBar(playback = playback)
+            Spacer(Modifier.height(10.dp))
+
             // Lyrics card: smooth karaoke line, translation and source picker.
             val selectedSource = lyricSources.getOrNull(lyricSourceIdx)
             Surface(

@@ -423,6 +423,21 @@ class PlaybackManager private constructor(app: Context) {
         }
     }
 
+    /** Play [track] right after the current song, without marking the current song skipped. */
+    fun playNow(track: Track) {
+        if (playQueue.isEmpty()) {
+            play(listOf(track), 0)
+            return
+        }
+        autoplayJob?.cancel()
+        val at = (index + 1).coerceIn(0, playQueue.size)
+        playQueue = playQueue.toMutableList().also { it.add(at, track) }
+        baseQueue = baseQueue + track
+        index = at
+        startService()
+        resolveAndPlay()
+    }
+
     /** Listen Together guest: follow the host's queue and playhead. */
     fun playRemote(tracks: List<Track>, startIndex: Int, positionMs: Long, playing: Boolean) {
         if (tracks.isEmpty()) return

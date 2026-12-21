@@ -9,7 +9,7 @@ use anyhow::{anyhow, bail, Result};
 use base64::Engine;
 use serde_json::{json, Value};
 
-use crate::api::Api;
+use crate::api::{Api, CONSENT};
 use crate::types::{StreamInfo, VideoHls, VideoStream};
 
 /// The visionOS client's user agent and stream header (as ytm-rs sends it).
@@ -53,6 +53,19 @@ const IOS_PRODUCER: Client = Client {
     os_version: "18.3.2.22D82",
 };
 
+/// Android client, used as a fallback when the other clients hit a bot check.
+const ANDROID_UA: &str =
+    "com.google.android.youtube/19.44.38 (Linux; U; Android 14; en_US) gzip";
+const ANDROID: Client = Client {
+    name: "ANDROID",
+    id: "3",
+    version: "19.44.38",
+    ua: ANDROID_UA,
+    model: "SM-S928B",
+    os: "Android",
+    os_version: "14",
+};
+
 /// The audio format a stream is picked in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Want {
@@ -83,6 +96,15 @@ fn needs_account(e: &anyhow::Error) -> bool {
     msg.contains("LOGIN_REQUIRED") || msg.contains("Premium")
 }
 
+/// YouTube answered with "Sign in to confirm you're not a bot" (or a similar
+/// traffic check). A fresh visitor ID or another client can get past it.
+fn is_bot_check(e: &anyhow::Error) -> bool {
+    let msg = e.to_string().to_ascii_lowercase();
+    msg.contains("not a bot")
+        || msg.contains("unusual traffic")
+        || msg.contains("confirm you")
+}
+
 fn not_available(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Refused>()
         .is_some_and(|r| matches!(r.status.as_str(), "ERROR" | "UNPLAYABLE"))
@@ -96,7 +118,21 @@ pub async fn resolve_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
     let vd = api.visitor_data(false).await;
     match visionos_stream(api, video_id, &vd, Want::Play).await {
         Ok(s) => Ok(s),
-        Err(e) if needs_account(&e) => bail!("Sign in to play this song ({e})"),
+        Err(e) if needs_account(&e) => {
+            // A bot check or Premium song: try the other clients before giving up.
+            if let Ok(s) = ios_producer_stream(api, video_id).await {
+                return Ok(s);
+            }
+            if let Ok(s) = android_stream(api, video_id).await {
+                return Ok(s);
+            }
+            if is_bot_check(&e) {
+                bail!(
+                    "YouTube asked for a sign-in check for this song. Sign in with your YouTube account, or try another song. ({e})"
+                )
+            }
+            bail!("Sign in to play this song ({e})")
+        }
         Err(e) if not_available(&e) => match ios_producer_stream(api, video_id).await {
             Ok(s) => {
                 crate::log(&format!(
@@ -118,15 +154,15 @@ pub async fn resolve_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
 /// up to 1080p.
 pub async fn resolve_video(api: &Api, video_id: &str, max_height: u32) -> Result<VideoStream> {
     let vd = api.visitor_data(false).await;
-    let resp = match player(&api.http(), video_id, &vd, &VISIONOS).await {
+    let resp = match player(api, video_id, &vd, &VISIONOS).await {
         Ok(r) => r,
-        Err(e) if needs_account(&e) => return Err(e),
+        Err(e) if needs_account(&e) && !is_bot_check(&e) => return Err(e),
         Err(e) => {
             crate::log(&format!(
                 "visionOS player (video): {e}; retrying with new visitor data"
             ));
             let vd = api.visitor_data(true).await;
-            player(&api.http(), video_id, &vd, &VISIONOS).await?
+            player(api, video_id, &vd, &VISIONOS).await?
         }
     };
     let empty: Vec<Value> = Vec::new();
@@ -205,15 +241,15 @@ pub async fn resolve_video(api: &Api, video_id: &str, max_height: u32) -> Result
 /// Used where visionOS file URLs are cut off at 1 MiB.
 pub async fn hls_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
     let vd = api.visitor_data(false).await;
-    let resp = match player(&api.http(), video_id, &vd, &VISIONOS).await {
+    let resp = match player(api, video_id, &vd, &VISIONOS).await {
         Ok(r) => r,
-        Err(e) if needs_account(&e) => return Err(e),
+        Err(e) if needs_account(&e) && !is_bot_check(&e) => return Err(e),
         Err(e) => {
             crate::log(&format!(
                 "visionOS player (HLS): {e}; retrying with new visitor data"
             ));
             let vd = api.visitor_data(true).await;
-            player(&api.http(), video_id, &vd, &VISIONOS).await?
+            player(api, video_id, &vd, &VISIONOS).await?
         }
     };
     let master_url = resp["streamingData"]["hlsManifestUrl"]
@@ -260,15 +296,15 @@ pub async fn hls_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
 /// the AAC audio rendition. Used where visionOS file URLs are cut off at 1 MiB.
 pub async fn hls_video(api: &Api, video_id: &str) -> Result<VideoHls> {
     let vd = api.visitor_data(false).await;
-    let resp = match player(&api.http(), video_id, &vd, &VISIONOS).await {
+    let resp = match player(api, video_id, &vd, &VISIONOS).await {
         Ok(r) => r,
-        Err(e) if needs_account(&e) => return Err(e),
+        Err(e) if needs_account(&e) && !is_bot_check(&e) => return Err(e),
         Err(e) => {
             crate::log(&format!(
                 "visionOS player (video HLS): {e}; retrying with new visitor data"
             ));
             let vd = api.visitor_data(true).await;
-            player(&api.http(), video_id, &vd, &VISIONOS).await?
+            player(api, video_id, &vd, &VISIONOS).await?
         }
     };
     let url = resp["streamingData"]["hlsManifestUrl"]
@@ -298,7 +334,7 @@ async fn visionos_stream(
 ) -> Result<StreamInfo> {
     match player_stream(api, video_id, vd, &VISIONOS, want).await {
         Ok(s) => Ok(s),
-        Err(e) if needs_account(&e) => Err(e),
+        Err(e) if needs_account(&e) && !is_bot_check(&e) => Err(e),
         Err(e) => {
             // A stale or flagged visitor ID is the usual cause; retry once fresh.
             crate::log(&format!("visionOS player: {e}; retrying with new visitor data"));
@@ -313,6 +349,11 @@ async fn ios_producer_stream(api: &Api, video_id: &str) -> Result<StreamInfo> {
     player_stream(api, video_id, &vd, &IOS_PRODUCER, Want::Aac).await
 }
 
+async fn android_stream(api: &Api, video_id: &str) -> Result<StreamInfo> {
+    let vd = api.visitor_data(true).await;
+    player_stream(api, video_id, &vd, &ANDROID, Want::Aac).await
+}
+
 async fn player_stream(
     api: &Api,
     video_id: &str,
@@ -320,7 +361,7 @@ async fn player_stream(
     client: &Client,
     want: Want,
 ) -> Result<StreamInfo> {
-    let resp = player(&api.http(), video_id, visitor_data, client).await?;
+    let resp = player(api, video_id, visitor_data, client).await?;
     let formats = resp["streamingData"]["adaptiveFormats"]
         .as_array()
         .map(Vec::as_slice)
@@ -355,11 +396,19 @@ async fn player_stream(
 }
 
 async fn player(
-    http: &reqwest::Client,
+    api: &Api,
     video_id: &str,
     visitor_data: &str,
     client: &Client,
 ) -> Result<Value> {
+    // Use the signed-in account when there is one. YouTube's bot check often
+    // clears for signed-in requests, and signed-out ones can be refused.
+    let auth = api.player_session("https://www.youtube.com");
+    let signed_visitor = auth
+        .as_ref()
+        .and_then(|(_, _, _, v)| v.as_deref())
+        .filter(|v| !v.is_empty());
+    let visitor = signed_visitor.unwrap_or(visitor_data);
     let body = json!({
         "context": {"client": {
             "clientName": client.name,
@@ -371,20 +420,28 @@ async fn player(
             "osVersion": client.os_version,
             "hl": HL,
             "gl": GL,
-            "visitorData": visitor_data,
+            "visitorData": visitor,
         }},
         "videoId": video_id,
         "contentCheckOk": true,
         "racyCheckOk": true,
     });
-    let resp: Value = http
+    let mut req = api
+        .http()
         .post(PLAYER_URL)
         .header("User-Agent", client.ua)
         .header("X-YouTube-Client-Name", client.id)
         .header("X-YouTube-Client-Version", client.version)
-        .header("X-Goog-Visitor-Id", visitor_data)
+        .header("X-Goog-Visitor-Id", visitor)
         .header("Origin", "https://www.youtube.com")
-        .timeout(std::time::Duration::from_secs(8))
+        .timeout(std::time::Duration::from_secs(8));
+    if let Some((cookie, authorization, user, _)) = &auth {
+        req = req
+            .header("Cookie", format!("{CONSENT}; {cookie}"))
+            .header("Authorization", authorization)
+            .header("X-Goog-AuthUser", user.to_string());
+    }
+    let resp: Value = req
         .json(&body)
         .send()
         .await?

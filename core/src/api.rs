@@ -23,7 +23,7 @@ const FALLBACK_VERSION: &str = "1.20261006.10.00";
 /// How long a scraped client version and visitor ID are trusted.
 const REFRESH_SECS: u64 = 24 * 3600;
 /// Accepts YouTube's cookie consent, so anonymous requests get content.
-const CONSENT: &str = "SOCS=CAISAiAD";
+pub(crate) const CONSENT: &str = "SOCS=CAISAiAD";
 /// Browser user agent, as ytm-rs sends (`webmusic::UA`).
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
@@ -222,6 +222,14 @@ impl Api {
     /// The cookie header of the signed-in session (for the app's encrypted store).
     pub fn cookie(&self) -> Option<String> {
         self.session.read().unwrap().as_ref().map(|s| s.cookie.clone())
+    }
+
+    /// Headers for a signed-in youtube.com request: cookie, SAPISIDHASH
+    /// authorization, auth user index and the browser's visitor ID.
+    pub fn player_session(&self, origin: &str) -> Option<(String, String, u32, Option<String>)> {
+        let s = self.session()?;
+        let auth = s.authorization(origin).ok()?;
+        Some((s.cookie, auth, s.session_index, s.visitor_data))
     }
 
     /// Forget the signed-in session.

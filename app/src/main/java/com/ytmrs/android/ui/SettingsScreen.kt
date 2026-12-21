@@ -456,6 +456,40 @@ private fun LyricsSettingsPage(
     val sourceLabel = currentSource?.let { "${it.name} · ${it.syncLabel}" }
         ?: LyricsProvider.byKey(preferredSource ?: "")?.let { "${it.displayName} · ${it.syncLabel}" }
         ?: "Default order"
+    var showOverlayHelp by remember { mutableStateOf(false) }
+
+    if (showOverlayHelp) {
+        AlertDialog(
+            onDismissRequest = { showOverlayHelp = false },
+            title = { Text("Allow overlay access") },
+            text = {
+                Column {
+                    Text(
+                        text = "Android blocks this permission for apps installed outside the Play Store. You need to allow restricted settings first.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "1. Tap Open app info.\n2. Tap the three-dot menu and choose Allow restricted settings.\n3. Open Display over other apps and turn it on.",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showOverlayHelp = false
+                    openAppSettings(context)
+                }) { Text("Open app info") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOverlayHelp = false }) { Text("Close") }
+            }
+        )
+    }
 
     SettingsPage(title = "Lyrics", onBack = onBack) {
         SettingsGroup("Display") {
@@ -475,14 +509,7 @@ private fun LyricsSettingsPage(
                 onChange = { on ->
                     LyricsCoordinator.setAutoLock(context, on)
                     if (on && !Settings.canDrawOverlays(context)) {
-                        runCatching {
-                            context.startActivity(
-                                Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${context.packageName}")
-                                )
-                            )
-                        }
+                        showOverlayHelp = true
                     }
                 }
             )
