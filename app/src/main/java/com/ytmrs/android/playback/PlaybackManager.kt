@@ -23,6 +23,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.ytmrs.android.CoreClient
 import com.ytmrs.android.RecentStore
+import com.ytmrs.android.PandaSignals
 import com.ytmrs.android.downloads.DownloadManager
 import java.io.File
 import com.ytmrs.android.jam.JamManager
@@ -130,6 +131,15 @@ class PlaybackManager private constructor(app: Context) {
     private val videoHlsCache = HashMap<String, CachedVideoHls>()
     /** True when the current song plays from an HLS playlist. */
     private var currentHls = false
+    /** Time of the last panda song-end signal, to avoid double waves. */
+    private var lastPandaEndAt = 0L
+
+    private fun emitPandaSongEnded(queueEnded: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!queueEnded && now - lastPandaEndAt < 1200L) return
+        lastPandaEndAt = now
+        PandaSignals.songEnded(queueEnded)
+    }
 
     /** Retry a progressive load only twice, quickly, then let the HLS fallback run. */
     private val quickErrors = object : LoadErrorHandlingPolicy {
@@ -161,6 +171,12 @@ class PlaybackManager private constructor(app: Context) {
                     advance(auto = true)
                 } else {
                     publish()
+                }
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    emitPandaSongEnded(queueEnded = false)
                 }
             }
 
@@ -966,6 +982,7 @@ class PlaybackManager private constructor(app: Context) {
         }
         if (playQueue.isEmpty()) return
         if (auto && repeat == RepeatMode.ONE) {
+            emitPandaSongEnded(queueEnded = false)
             player.seekTo(0)
             player.play()
             publish()
@@ -974,10 +991,12 @@ class PlaybackManager private constructor(app: Context) {
         val next = index + 1
         when {
             next < playQueue.size -> {
+                emitPandaSongEnded(queueEnded = false)
                 index = next
                 resolveAndPlay()
             }
             repeat == RepeatMode.ALL -> {
+                emitPandaSongEnded(queueEnded = false)
                 index = 0
                 resolveAndPlay()
             }
@@ -986,11 +1005,13 @@ class PlaybackManager private constructor(app: Context) {
                     val track = playQueue.getOrNull(index)
                     state = state.copy(playing = false, buffering = false, loading = false)
                     if (track != null) {
+                        emitPandaSongEnded(queueEnded = false)
                         maybeAutoplay(track, force = true)
                         return
                     }
                 }
                 // End of the queue.
+                emitPandaSongEnded(queueEnded = true)
                 generation++
                 resolveJob?.cancel()
                 player.stop()
@@ -1154,7 +1175,10 @@ class PlaybackManager private constructor(app: Context) {
             val have = playQueue.map { it.id }.toMutableSet()
             val need = (10 - (playQueue.size - index - 1)).coerceAtLeast(1)
             val fresh = picks.filter { have.add(it.id) }.take(need)
-            if (fresh.isEmpty()) return@launch
+            if (fresh.isEmpty()) {
+                if (player.playbackState == Player.STATE_ENDED) emitPandaSongEnded(queueEnded = true)
+                return@launch
+            }
             val oldSize = playQueue.size
             playQueue = playQueue + fresh
             baseQueue = baseQueue + fresh

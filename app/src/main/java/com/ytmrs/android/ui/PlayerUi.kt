@@ -91,6 +91,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -279,6 +281,7 @@ fun NowPlayingScreen(
     val state = playback.state
     val track = state.current ?: return
     val context = LocalContext.current
+    val companion by com.ytmrs.android.PandaPrefs.companionFlow(context).collectAsState(initial = "panda")
     val jam by JamManager.state.collectAsState()
     val downloads by DownloadManager.items.collectAsState()
     val downloadProgress by DownloadManager.progress.collectAsState()
@@ -305,6 +308,9 @@ fun NowPlayingScreen(
 
     BackHandler { if (fullscreen) fullscreen = false else onCollapse() }
     LaunchedEffect(state.videoHeight) { if (state.videoHeight == 0) fullscreen = false }
+    DisposableEffect(Unit) {
+        onDispose { PandaTimelineState.bounds = null }
+    }
 
     Box(Modifier.fillMaxSize()) {
     if (dynamicOn) {
@@ -580,7 +586,10 @@ fun NowPlayingScreen(
                     dragging = false
                 },
                 valueRange = 0f..durationMs.toFloat(),
-                enabled = !state.loading && state.durationMs > 0
+                enabled = !state.loading && state.durationMs > 0,
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    PandaTimelineState.bounds = coords.boundsInRoot()
+                }
             )
             Row(Modifier.fillMaxWidth()) {
                 Text(
@@ -663,10 +672,10 @@ fun NowPlayingScreen(
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
-
-            // Prax: dancing companion, next-song ideas and song requests by voice.
-            CompanionBar(playback = playback)
+            if (companion == "prax") {
+                Spacer(Modifier.height(8.dp))
+                CompanionBar(playback = playback)
+            }
             Spacer(Modifier.height(10.dp))
 
             // Lyrics card: smooth karaoke line, translation and source picker.

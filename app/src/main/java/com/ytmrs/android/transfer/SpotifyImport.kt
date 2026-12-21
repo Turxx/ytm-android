@@ -337,6 +337,16 @@ object ImportedPlaylists {
         save(context, load(context).filter { it.createdAt != createdAt })
     }
 
+    /** Add one song to an existing playlist. Duplicate songs are ignored. */
+    fun addTrack(context: Context, createdAt: Long, track: Track) {
+        val list = load(context).map { p ->
+            if (p.createdAt == createdAt) {
+                if (p.tracks.any { it.id == track.id }) p else p.copy(tracks = p.tracks + track)
+            } else p
+        }
+        save(context, list)
+    }
+
     private fun save(context: Context, list: List<ImportedPlaylist>) {
         val arr = JSONArray()
         for (p in list) {

@@ -37,6 +37,7 @@ object UpdateChecker {
     private const val RELEASES_LATEST = "https://github.com/Turxx/ytm-android/releases/latest"
     private const val DOWNLOAD_BASE = "https://github.com/Turxx/ytm-android/releases/download"
     private const val LATEST_APK = "https://github.com/Turxx/ytm-android/releases/latest/download/ytm-android.apk"
+    private const val ATOM_URL = "https://github.com/Turxx/ytm-android/releases.atom"
     private const val ASSET_NAME = "ytm-android.apk"
     private const val TIMEOUT_SEC = 15L
 
@@ -126,13 +127,41 @@ object UpdateChecker {
             val tag = rawTag.removePrefix("v").removePrefix("V")
             val current = BuildConfig.VERSION_NAME.trim()
             if (!isNewer(tag, current)) return CheckStatus.UpToDate
+            val notes = runCatching { fetchChangelog(rawTag) }.getOrNull().orEmpty()
             return CheckStatus.Available(
                 UpdateInfo(
                     version = tag,
                     downloadUrl = "$DOWNLOAD_BASE/$rawTag/$ASSET_NAME",
-                    releaseNotes = "See the release page on GitHub for what is new."
+                    releaseNotes = notes.ifBlank { "See the release page on GitHub for what is new." }
                 )
             )
+        }
+    }
+
+    /**
+     * Release notes for [rawTag] from the releases Atom feed. The feed has no
+     * API rate limit, so the update dialog can show a real changelog.
+     */
+    private fun fetchChangelog(rawTag: String): String? {
+        val request = Request.Builder()
+            .url(ATOM_URL)
+            .header("User-Agent", "ytm-android/${BuildConfig.VERSION_NAME}")
+            .build()
+        client.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val xml = resp.body?.string() ?: return null
+            val marker = "/releases/tag/$rawTag\""
+            val entryStart = xml.indexOf(marker).let { if (it < 0) -1 else xml.lastIndexOf("<entry>", it) }
+            if (entryStart < 0) return null
+            val entryEnd = xml.indexOf("</entry>", entryStart).let { if (it < 0) xml.length else it }
+            val entry = xml.substring(entryStart, entryEnd)
+            val match = Regex("<content type=\"html\">([\\s\\S]*?)</content>").find(entry) ?: return null
+            val escaped = match.groupValues[1]
+                .replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+            val text = android.text.Html.fromHtml(escaped, android.text.Html.FROM_HTML_MODE_LEGACY)
+                .toString().trim()
+            return text.take(1500)
         }
     }
 

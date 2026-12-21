@@ -695,7 +695,10 @@ private fun LyricsSourceSettingsPage(onBack: () -> Unit) {
 @Composable
 private fun AppearanceSettingsPage(onBack: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var dynamicOn by remember { mutableStateOf(DynamicBackgroundPrefs.enabled(context)) }
+    val showPanda by com.ytmrs.android.PandaPrefs.showFlow(context).collectAsState(initial = true)
+    val companion by com.ytmrs.android.PandaPrefs.companionFlow(context).collectAsState(initial = "panda")
     SettingsPage(title = "Appearance", onBack = onBack) {
         SettingsGroup("Background") {
             SwitchRow(
@@ -705,6 +708,29 @@ private fun AppearanceSettingsPage(onBack: () -> Unit) {
                 onChange = {
                     dynamicOn = it
                     DynamicBackgroundPrefs.set(context, it)
+                }
+            )
+        }
+        SettingsGroup("Companion") {
+            ValueRow(
+                title = "Companion",
+                subtitle = "Pick the helper shown on screen.",
+                value = if (companion == "prax") "Prax" else "Panda",
+                options = listOf(
+                    SettingsOption("panda", "Panda"),
+                    SettingsOption("prax", "Prax (classic)")
+                ),
+                selectedValue = companion,
+                onSelect = { value ->
+                    scope.launch { com.ytmrs.android.PandaPrefs.setCompanion(context, value) }
+                }
+            )
+            SwitchRow(
+                title = "Show panda",
+                subtitle = "Turn the companion off to hide it fully.",
+                checked = showPanda,
+                onChange = { on ->
+                    scope.launch { com.ytmrs.android.PandaPrefs.setShow(context, on) }
                 }
             )
         }
@@ -762,6 +788,7 @@ private fun AboutSettingsPage(onBack: () -> Unit) {
     var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
     val downloadState by UpdateChecker.downloadState.collectAsState()
     var cacheBytes by remember { mutableLongStateOf(AppStorage.cacheBytes(context)) }
+    var showPandaDebug by remember { mutableStateOf(false) }
 
     fun checkUpdates() {
         if (updateState is UpdateUiState.Checking) return
@@ -872,7 +899,14 @@ private fun AboutSettingsPage(onBack: () -> Unit) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
                         }
-                        is UpdateChecker.DownloadState.Ready -> SettingsHelper("Download complete. Installing…")
+                        is UpdateChecker.DownloadState.Ready -> {
+                            SettingsHelper("Download complete. Install the update to finish.")
+                            ActionRow(
+                                title = "Install update",
+                                subtitle = "Opens the system installer. Your data is kept.",
+                                onClick = { UpdateChecker.install(context, dl.file) }
+                            )
+                        }
                         is UpdateChecker.DownloadState.Error -> {
                             SettingsHelper("Download failed: ${dl.message}")
                             ActionRow(title = "Retry download", onClick = { UpdateChecker.startDownload(context, info) })
@@ -921,6 +955,47 @@ private fun AboutSettingsPage(onBack: () -> Unit) {
                 }
             )
         }
+        SettingsGroup("Mascot debug") {
+            ActionRow(
+                title = "Test panda states",
+                subtitle = "Triggers each mascot animation state.",
+                onClick = { showPandaDebug = true }
+            )
+        }
+    }
+    if (showPandaDebug) {
+        AlertDialog(
+            onDismissRequest = { showPandaDebug = false },
+            title = { Text("Panda states") },
+            text = {
+                Column {
+                    PandaState.values().toList().chunked(3).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            row.forEach { state ->
+                                TextButton(onClick = {
+                                    PandaDebug.trigger(state)
+                                    showPandaDebug = false
+                                }) {
+                                    Text(
+                                        state.name.lowercase().replaceFirstChar { it.uppercase() },
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    TextButton(onClick = {
+                        PandaDebug.triggerAsk()
+                        showPandaDebug = false
+                    }) {
+                        Text("Ask bubble", fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPandaDebug = false }) { Text("Close") }
+            }
+        )
     }
 }
 

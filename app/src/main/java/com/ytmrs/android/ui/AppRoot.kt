@@ -13,7 +13,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -165,6 +168,21 @@ fun AppRoot() {
         updateInfo = com.ytmrs.android.UpdateChecker.check()
     }
 
+    val showPanda by androidx.compose.runtime.produceState<Boolean?>(null) {
+        com.ytmrs.android.PandaPrefs.showFlow(context).collect { value = it }
+    }
+    val companion by androidx.compose.runtime.produceState<String?>(null) {
+        com.ytmrs.android.PandaPrefs.companionFlow(context).collect { value = it }
+    }
+    val updateDownloadState by com.ytmrs.android.UpdateChecker.downloadState.collectAsState()
+    // Auto-install as soon as the download finishes, even when the dialog is hidden.
+    LaunchedEffect(updateDownloadState) {
+        val ready = updateDownloadState as? com.ytmrs.android.UpdateChecker.DownloadState.Ready
+        if (ready != null) {
+            com.ytmrs.android.UpdateChecker.install(context, ready.file)
+        }
+    }
+
     BackHandler(enabled = backStack.size > 1 && !nowPlaying, onBack = goBack)
 
     val dynamicWall = playbackState.current?.takeIf { DynamicBackgroundPrefs.enabled(context) }
@@ -270,9 +288,6 @@ fun AppRoot() {
                 }
             }
         }
-        if (!nowPlaying) {
-            FloatingPanda(playback = playback)
-        }
         if (nowPlaying && playbackState.current != null) {
             NowPlayingScreen(
                 playback = playback,
@@ -284,49 +299,89 @@ fun AppRoot() {
                 }
             )
         }
-        val pendingUpdate = updateInfo
-        val downloadState by com.ytmrs.android.UpdateChecker.downloadState.collectAsState()
-        if (pendingUpdate != null) {
-            // Auto-install once the download finishes.
-            LaunchedEffect(downloadState) {
-                val ready = downloadState as? com.ytmrs.android.UpdateChecker.DownloadState.Ready
-                if (ready != null) {
-                    com.ytmrs.android.UpdateChecker.install(context, ready.file)
+        if (showPanda == true && companion != null) {
+            val onTab = current == Screen.Home || current == Screen.Search ||
+                current == Screen.Library || current == Screen.Settings
+            val bottomReserved = (if (playbackState.current != null) 64.dp else 0.dp) +
+                (if (onTab) 84.dp else 0.dp) + 8.dp
+            if (companion == "prax") {
+                if (!(nowPlaying && playbackState.current != null)) {
+                    PraxFloating(playback = playback, bottomReserved = bottomReserved)
                 }
+            } else {
+                PandaOverlay(
+                    playback = playback,
+                    nowPlaying = nowPlaying && playbackState.current != null,
+                    bottomReserved = bottomReserved
+                )
+            }
+        }
+        val pendingUpdate = updateInfo
+        val downloadState = updateDownloadState
+        if (pendingUpdate != null) {
+            val closeDialog: () -> Unit = {
+                val keepDownload = downloadState is com.ytmrs.android.UpdateChecker.DownloadState.Downloading ||
+                    downloadState is com.ytmrs.android.UpdateChecker.DownloadState.Ready
+                updateInfo = null
+                if (!keepDownload) com.ytmrs.android.UpdateChecker.resetDownload()
             }
             androidx.compose.material3.AlertDialog(
-                onDismissRequest = {
-                    if (downloadState !is com.ytmrs.android.UpdateChecker.DownloadState.Downloading) {
-                        updateInfo = null
-                        com.ytmrs.android.UpdateChecker.resetDownload()
-                    }
-                },
+                onDismissRequest = { closeDialog() },
                 title = { Text("Update available") },
                 text = {
-                    when (downloadState) {
-                        is com.ytmrs.android.UpdateChecker.DownloadState.Idle -> Text(
-                            "Version ${pendingUpdate.version} is available. You have ${com.ytmrs.android.BuildConfig.VERSION_NAME}. Download now to update in place; your data is kept."
+                    Column {
+                        Text(
+                            "Version ${pendingUpdate.version} is available. You have ${com.ytmrs.android.BuildConfig.VERSION_NAME}."
                         )
-                        is com.ytmrs.android.UpdateChecker.DownloadState.Downloading -> {
-                            val p = (downloadState as com.ytmrs.android.UpdateChecker.DownloadState.Downloading).progress
-                            Column {
+                        if (pendingUpdate.releaseNotes.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "What's new",
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                pendingUpdate.releaseNotes,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .heightIn(max = 180.dp)
+                                    .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        when (downloadState) {
+                            is com.ytmrs.android.UpdateChecker.DownloadState.Idle -> Text(
+                                "Download now to update in place; your data is kept.",
+                                fontSize = 13.sp
+                            )
+                            is com.ytmrs.android.UpdateChecker.DownloadState.Downloading -> {
+                                val p = (downloadState as com.ytmrs.android.UpdateChecker.DownloadState.Downloading).progress
                                 Text("Downloading update…")
                                 Spacer(Modifier.height(8.dp))
                                 if (p >= 0f) {
                                     androidx.compose.material3.LinearProgressIndicator(
-                                        progress = p,
+                                        progress = { p },
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     Text("${(p * 100).toInt()}%", fontSize = 12.sp)
                                 } else {
-                                    androidx.compose.material3.CircularProgressIndicator()
+                                    androidx.compose.material3.LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                 }
                             }
+                            is com.ytmrs.android.UpdateChecker.DownloadState.Ready -> Text(
+                                "Download complete. Install the update to finish.",
+                                fontSize = 13.sp
+                            )
+                            is com.ytmrs.android.UpdateChecker.DownloadState.Error -> Text(
+                                "Download failed: ${(downloadState as com.ytmrs.android.UpdateChecker.DownloadState.Error).message}",
+                                fontSize = 13.sp
+                            )
                         }
-                        is com.ytmrs.android.UpdateChecker.DownloadState.Ready -> Text("Download complete. Installing…")
-                        is com.ytmrs.android.UpdateChecker.DownloadState.Error -> Text(
-                            "Download failed: ${(downloadState as com.ytmrs.android.UpdateChecker.DownloadState.Error).message}"
-                        )
                     }
                 },
                 confirmButton = {
@@ -339,15 +394,23 @@ fun AppRoot() {
                             TextButton(onClick = {
                                 com.ytmrs.android.UpdateChecker.startDownload(context, pendingUpdate)
                             }) { Text("Retry") }
+                        is com.ytmrs.android.UpdateChecker.DownloadState.Ready ->
+                            TextButton(onClick = {
+                                val ready = downloadState as com.ytmrs.android.UpdateChecker.DownloadState.Ready
+                                com.ytmrs.android.UpdateChecker.install(context, ready.file)
+                            }) { Text("Install") }
                         else -> { }
                     }
                 },
                 dismissButton = {
-                    if (downloadState !is com.ytmrs.android.UpdateChecker.DownloadState.Downloading) {
-                        TextButton(onClick = {
-                            updateInfo = null
-                            com.ytmrs.android.UpdateChecker.resetDownload()
-                        }) { Text("Later") }
+                    TextButton(onClick = { closeDialog() }) {
+                        Text(
+                            when (downloadState) {
+                                is com.ytmrs.android.UpdateChecker.DownloadState.Downloading -> "Hide"
+                                is com.ytmrs.android.UpdateChecker.DownloadState.Ready -> "Close"
+                                else -> "Later"
+                            }
+                        )
                     }
                 }
             )

@@ -1,0 +1,576 @@
+package com.ytmrs.android.ui
+
+import android.content.Context
+import android.provider.Settings
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.sin
+
+/** Animation states of the panda mascot. */
+enum class PandaState {
+    CLINGING, WAVING, CLIMBING_DOWN, WALKING, STANDING, ASKING
+}
+
+/**
+ * Returns false when the system "Remove animations" setting is on.
+ * The mascot then stays still instead of animating.
+ */
+fun animationsEnabledNow(context: Context): Boolean = runCatching {
+    Settings.Global.getFloat(
+        context.contentResolver,
+        Settings.Global.ANIMATOR_DURATION_SCALE,
+        1f
+    ) != 0f
+}.getOrDefault(true)
+
+/**
+ * The panda mascot, drawn with layered vectors (hat, head, ears, face, body,
+ * arms, legs, glasses, shadow). It matches the reference illustration: slate
+ * nightcap with a white folded brim, white belly with jagged fur, pink toe pads.
+ *
+ * [pose] picks the body motion, [onTimeline] gives the standing pose used on
+ * the Now Playing seek bar, [hat] = false gives the morning look and [glasses]
+ * adds round glasses.
+ *
+ * [clock] and [cycle] are read inside the draw phase, so changing them only
+ * redraws the Canvas and does not recompose the parent.
+ */
+@Composable
+fun PandaMascot(
+    pose: PandaState,
+    modifier: Modifier = Modifier,
+    clock: () -> Float = { 0f },
+    cycle: () -> Float = { 0f },
+    hat: Boolean = true,
+    glasses: Boolean = false,
+    onTimeline: Boolean = false,
+    mirror: Boolean = false,
+    showShadow: Boolean = false,
+) {
+    Canvas(modifier) {
+        val t = clock()
+        val cyc = cycle()
+        val u = size.minDimension / 100f
+        val ox = (size.width - 100f * u) / 2f
+        val oy = (size.height - 100f * u) / 2f
+
+        val outline = Color(0xFF1F212B)
+        val slate = Color(0xFF595F6F)
+        val slateDark = Color(0xFF4C5162)
+        val slateLight = Color(0xFF70768A)
+        val slateDeep = Color(0xFF2F3448)
+        val white = Color(0xFFFCFCFD)
+        val shadeBlue = Color(0xFFB2C6E0)
+        val shadowBlue = Color(0xFFB9D8F5)
+        val pink = Color(0xFFF7A6C2)
+        val tonguePink = Color(0xFFF99DBE)
+        val patch = Color(0xFF3D4256)
+        val patchLight = Color(0xFF494E63)
+
+        fun sw(w: Float) = Stroke(width = w * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        // The walking pose uses the standing body. Clinging uses the sitting body.
+        val standingBody = onTimeline || pose == PandaState.WALKING
+
+        if (showShadow) {
+            drawOval(
+                color = shadowBlue.copy(alpha = 0.85f),
+                topLeft = Offset(ox + 22f * u, oy + 88.4f * u),
+                size = Size(56f * u, 8.6f * u)
+            )
+        }
+
+        val blink = if (t <= 0f) false else ((t + 1.3f) % 4.4f) < 0.13f
+        val eyesClosed = when (pose) {
+            PandaState.WAVING, PandaState.WALKING -> false
+            else -> blink
+        }
+        val breath = sin(t * 1.7f)
+        val step = sin(cyc * 2f * PI.toFloat())
+        val handWave = sin(t * 9f)
+
+        // Pose level transform.
+        var scaleX = 1f
+        var scaleY = 1f - breath * 0.008f
+        var rot = 0f
+        var ty = 0f
+        when (pose) {
+            PandaState.CLINGING -> {
+                rot = -8f + sin(t * 1.2f) * 1.2f
+            }
+            PandaState.WAVING -> {
+                rot = -8f + sin(t * 1.2f) * 1.0f
+            }
+            PandaState.CLIMBING_DOWN -> {
+                rot = step * 4f
+            }
+            PandaState.WALKING -> {
+                rot = step * 3f
+                ty = -abs(step) * 1.4f
+            }
+            PandaState.STANDING -> {
+                rot = sin(t * 1.2f) * 0.8f
+            }
+            PandaState.ASKING -> {
+                rot = -8f + sin(t * 1.2f) * 1.0f
+            }
+        }
+        if (standingBody) {
+            scaleX = 1f
+            scaleY = 1f - breath * 0.008f
+        }
+
+        // Arm and foot layout. Left is the "outer" side (it touches the screen
+        // edge before mirroring). Right arm is the free arm.
+        var armLx = 29.6f
+        var armLy = 69.2f
+        var armLr = 18f
+        var armRx = 70.4f
+        var armRy = 69.2f
+        var armRr = -18f
+        var footLx = if (standingBody) 39f else 36f
+        var footLy = if (standingBody) 87.2f else 80.2f
+        var footLr = 0f
+        var footRx = if (standingBody) 61f else 64f
+        var footRy = if (standingBody) 87.2f else 80.2f
+        var footRr = 0f
+        val footScale = if (standingBody) 0.82f else 1f
+
+        when (pose) {
+            PandaState.CLINGING -> {
+                if (!standingBody) {
+                    // Outer arm and outer leg wrap around the bamboo stalk.
+                    armLx = 23.6f + sin(t * 1.2f) * 0.3f
+                    armLy = 60.8f
+                    armLr = 82f + sin(t * 1.2f) * 2.5f
+                    armRx = 46.5f
+                    armRy = 65.6f
+                    armRr = 96f
+                    footLx = 28.5f
+                    footLy = 78.8f
+                    footLr = -34f
+                } else {
+                    armLx = 27.6f
+                    armLr = 6f
+                    armRx = 72.4f
+                    armRr = -6f
+                }
+            }
+            PandaState.WAVING -> {
+                if (!standingBody) {
+                    armLx = 23.6f
+                    armLy = 60.8f
+                    armLr = 82f
+                    armRx = 46.5f
+                    armRy = 65.6f
+                    armRr = 96f
+                    footLx = 28.5f
+                    footLy = 78.8f
+                    footLr = -34f
+                }
+                // Free arm raised and waving once.
+                armRx = 72.4f
+                armRy = 57.5f
+                armRr = 170f + handWave * 24f
+            }
+            PandaState.CLIMBING_DOWN -> {
+                armLy = 69.2f + step * 3.0f
+                armRy = 69.2f - step * 3.0f
+                armLr = 18f + step * 12f
+                armRr = -18f - step * 12f
+                footLy = (if (standingBody) 87.2f else 80.2f) - step * 2.2f
+                footRy = (if (standingBody) 87.2f else 80.2f) + step * 2.2f
+            }
+            PandaState.WALKING -> {
+                footLy = 87.2f - max(0f, step) * 2.2f
+                footRy = 87.2f - max(0f, -step) * 2.2f
+                armLr = 18f + step * 10f
+                armRr = -18f - step * 10f
+                armLy = 69.2f - step * 0.8f
+                armRy = 69.2f + step * 0.8f
+            }
+            PandaState.STANDING -> {
+                if (!standingBody) {
+                    // Edge cling when not on the timeline.
+                    armLx = 23.6f
+                    armLy = 60.8f
+                    armLr = 82f
+                    armRx = 46.5f
+                    armRy = 65.6f
+                    armRr = 96f
+                    footLx = 28.5f
+                    footLy = 78.8f
+                    footLr = -34f
+                } else {
+                    armLx = 27.6f
+                    armLr = 6f
+                    armRx = 72.4f
+                    armRr = -6f
+                }
+            }
+            PandaState.ASKING -> {
+                if (!standingBody) {
+                    armLx = 23.6f
+                    armLy = 60.8f
+                    armLr = 82f
+                    armRx = 46.5f
+                    armRy = 65.6f
+                    armRr = 96f
+                    footLx = 28.5f
+                    footLy = 78.8f
+                    footLr = -34f
+                }
+                // Free arm lifted near the chin, like a question.
+                armRx = 71.4f
+                armRy = 60.5f
+                armRr = 152f + sin(t * 3f) * 4f
+            }
+        }
+
+        translate(ox, oy) {
+            withTransform({
+                if (mirror) scale(-1f, 1f, pivot = Offset(50f * u, 50f * u))
+                scale(scaleX, scaleY, pivot = Offset(50f * u, 88f * u))
+                rotate(rot, pivot = Offset(50f * u, 60f * u))
+                translate(0f, ty * u)
+            }) {
+                // ---- Ears (behind the head) ---------------------------------
+                drawCircle(slateDeep, 7.4f * u, Offset(26.2f * u, 31.2f * u))
+                drawCircle(outline, 7.4f * u, Offset(26.2f * u, 31.2f * u), style = sw(1.15f))
+                drawCircle(slateDeep, 7.4f * u, Offset(73.8f * u, 31.2f * u))
+                drawCircle(outline, 7.4f * u, Offset(73.8f * u, 31.2f * u), style = sw(1.15f))
+                drawCircle(Color(0xFF232635), 3.6f * u, Offset(26.2f * u, 31.6f * u))
+                drawCircle(Color(0xFF232635), 3.6f * u, Offset(73.8f * u, 31.6f * u))
+
+                // ---- Body ---------------------------------------------------
+                if (standingBody) {
+                    drawOval(slate, Offset(29.5f * u, 55.5f * u), Size(41f * u, 34.5f * u))
+                    drawOval(slateLight.copy(alpha = 0.5f), Offset(32f * u, 57.5f * u), Size(12f * u, 9f * u))
+                    drawOval(outline, Offset(29.5f * u, 55.5f * u), Size(41f * u, 34.5f * u), style = sw(1.15f))
+                } else {
+                    drawOval(slate, Offset(28.5f * u, 55.5f * u), Size(43f * u, 32.5f * u))
+                    drawOval(slateLight.copy(alpha = 0.55f), Offset(31.5f * u, 57.5f * u), Size(13f * u, 9f * u))
+                    drawOval(outline, Offset(28.5f * u, 55.5f * u), Size(43f * u, 32.5f * u), style = sw(1.15f))
+                }
+
+                // ---- Belly with jagged fur edge -----------------------------
+                val belly = Path().apply {
+                    moveTo(50f * u, 58.2f * u)
+                    cubicTo(55f * u, 58.2f * u, 59f * u, 60.4f * u, 60.8f * u, 63f * u)
+                    lineTo(64.2f * u, 62.2f * u)
+                    lineTo(61.8f * u, 65.2f * u)
+                    lineTo(65f * u, 66.2f * u)
+                    lineTo(62f * u, 68.6f * u)
+                    lineTo(64.5f * u, 70.8f * u)
+                    lineTo(61f * u, 72.4f * u)
+                    cubicTo(60.6f * u, 80f * u, 56.5f * u, 85.8f * u, 50f * u, 85.8f * u)
+                    cubicTo(43.5f * u, 85.8f * u, 39.4f * u, 80f * u, 39f * u, 72.4f * u)
+                    lineTo(35.5f * u, 70.8f * u)
+                    lineTo(38f * u, 68.6f * u)
+                    lineTo(35f * u, 66.2f * u)
+                    lineTo(38.2f * u, 65.2f * u)
+                    lineTo(35.8f * u, 62.2f * u)
+                    lineTo(39.2f * u, 63f * u)
+                    cubicTo(41f * u, 60.4f * u, 45f * u, 58.2f * u, 50f * u, 58.2f * u)
+                    close()
+                }
+                drawPath(belly, white)
+                clipPath(belly) {
+                    drawOval(shadeBlue, Offset(36f * u, 80.8f * u), Size(28f * u, 8f * u))
+                }
+                drawPath(belly, outline, style = sw(1.1f))
+
+                // ---- Feet with three pink toe pads --------------------------
+                fun drawFoot(cx: Float, cy: Float, deg: Float, sc: Float) {
+                    rotate(deg, pivot = Offset(cx * u, cy * u)) {
+                        val fw = 14.4f * sc
+                        val fh = 16.4f * sc
+                        drawOval(slateDark, Offset((cx - fw / 2f) * u, (cy - fh / 2f) * u), Size(fw * u, fh * u))
+                        drawOval(outline, Offset((cx - fw / 2f) * u, (cy - fh / 2f) * u), Size(fw * u, fh * u), style = sw(1.15f))
+                        val pads = listOf(
+                            Triple(-3.3f * sc, -2.6f * sc, 1.35f * sc),
+                            Triple(0f, -3.8f * sc, 1.5f * sc),
+                            Triple(3.3f * sc, -2.6f * sc, 1.35f * sc)
+                        )
+                        for ((dx, dy, r) in pads) {
+                            drawCircle(pink, r * u, Offset((cx + dx) * u, (cy + dy) * u))
+                            drawCircle(outline, r * u, Offset((cx + dx) * u, (cy + dy) * u), style = sw(0.55f))
+                        }
+                    }
+                }
+                drawFoot(footLx, footLy, footLr, footScale)
+                drawFoot(footRx, footRy, footRr, footScale)
+
+                // ---- Arms ---------------------------------------------------
+                fun drawArm(cx: Float, cy: Float, deg: Float) {
+                    rotate(deg, pivot = Offset(cx * u, cy * u)) {
+                        drawRoundRect(
+                            slate,
+                            Offset((cx - 4.9f) * u, (cy - 11.2f) * u),
+                            Size(9.8f * u, 22.4f * u),
+                            CornerRadius(4.9f * u, 4.9f * u)
+                        )
+                        drawRoundRect(
+                            slateLight.copy(alpha = 0.7f),
+                            Offset((cx - 3.2f) * u, (cy - 9.4f) * u),
+                            Size(3.1f * u, 12f * u),
+                            CornerRadius(1.55f * u, 1.55f * u)
+                        )
+                        drawRoundRect(
+                            outline,
+                            Offset((cx - 4.9f) * u, (cy - 11.2f) * u),
+                            Size(9.8f * u, 22.4f * u),
+                            CornerRadius(4.9f * u, 4.9f * u),
+                            style = sw(1.15f)
+                        )
+                    }
+                }
+                drawArm(armLx, armLy, armLr)
+                drawArm(armRx, armRy, armRr)
+
+                // ---- Head ---------------------------------------------------
+                val headPath = Path().apply {
+                    addOval(Rect(27f * u, 20.5f * u, 73f * u, 66.5f * u))
+                }
+                drawPath(headPath, white)
+                clipPath(headPath) {
+                    drawOval(shadeBlue, Offset(25.5f * u, 57.8f * u), Size(49f * u, 14f * u))
+                    if (hat) {
+                        drawOval(Color(0xFFC5D5EB), Offset(28f * u, 21f * u), Size(44f * u, 11.6f * u))
+                    } else {
+                        drawOval(Color(0xFFC5D5EB).copy(alpha = 0.55f), Offset(30f * u, 21f * u), Size(40f * u, 5f * u))
+                    }
+                    drawOval(Color(0xFFC5D5EB), Offset(22f * u, 34f * u), Size(9f * u, 22f * u))
+                    drawOval(Color(0xFFC5D5EB), Offset(69f * u, 34f * u), Size(9f * u, 22f * u))
+                }
+                drawPath(headPath, outline, style = sw(1.15f))
+
+                if (!hat) {
+                    // Morning look: small fur tuft instead of the nightcap.
+                    val tuft = Path().apply {
+                        moveTo(45f * u, 21.6f * u)
+                        cubicTo(43.8f * u, 18f * u, 46.4f * u, 15.4f * u, 49.2f * u, 18.6f * u)
+                        cubicTo(50.4f * u, 14.6f * u, 54.2f * u, 16.2f * u, 53.2f * u, 21.2f * u)
+                        close()
+                    }
+                    drawPath(tuft, slateDeep)
+                    drawPath(tuft, outline, style = sw(1.0f))
+                }
+
+                // Eyebrows: small white marks above the patches.
+                drawArc(
+                    Color.White, startAngle = 205f, sweepAngle = 115f, useCenter = false,
+                    topLeft = Offset(35.9f * u, 36.6f * u), size = Size(4.8f * u, 2.4f * u),
+                    style = sw(1.0f)
+                )
+                drawArc(
+                    Color.White, startAngle = 220f, sweepAngle = 115f, useCenter = false,
+                    topLeft = Offset(59.3f * u, 36.6f * u), size = Size(4.8f * u, 2.4f * u),
+                    style = sw(1.0f)
+                )
+
+                // Tilted eye patches.
+                fun drawPatch(cx: Float, deg: Float) {
+                    rotate(deg, pivot = Offset(cx * u, 47.2f * u)) {
+                        drawOval(patch, Offset((cx - 4.7f) * u, 40f * u), Size(9.4f * u, 14.4f * u))
+                        drawOval(patchLight, Offset((cx - 3.1f) * u, 41.6f * u), Size(5.4f * u, 10f * u))
+                        drawOval(outline, Offset((cx - 4.7f) * u, 40f * u), Size(9.4f * u, 14.4f * u), style = sw(0.9f))
+                    }
+                }
+                drawPatch(37.6f, -16f)
+                drawPatch(62.4f, 16f)
+
+                // Glossy black eyes with white highlights.
+                fun drawEye(cx: Float) {
+                    val cy = 48.0f
+                    if (eyesClosed) {
+                        drawArc(
+                            outline, startAngle = 15f, sweepAngle = 150f, useCenter = false,
+                            topLeft = Offset((cx - 2.2f) * u, (cy - 1.1f) * u),
+                            size = Size(4.4f * u, 2.6f * u),
+                            style = sw(1.05f)
+                        )
+                    } else {
+                        val ew = 4.0f
+                        val eh = 5.6f
+                        drawOval(Color(0xFF12131A), Offset((cx - ew / 2f) * u, (cy - eh / 2f) * u), Size(ew * u, eh * u))
+                        drawCircle(Color.White, 0.95f * u, Offset((cx - 0.7f) * u, (cy - 1.2f) * u))
+                        drawCircle(Color.White.copy(alpha = 0.85f), 0.45f * u, Offset((cx + 0.8f) * u, (cy + 1.3f) * u))
+                    }
+                }
+                drawEye(38.4f)
+                drawEye(61.6f)
+
+                // Round glasses on the Now Playing timeline.
+                if (glasses) {
+                    val gColor = Color(0xFF1F212B)
+                    val lensR = 5.0f
+                    for (cx in listOf(38.4f, 61.6f)) {
+                        drawCircle(Color(0xFFDCEBFA).copy(alpha = 0.22f), lensR * u, Offset(cx * u, 48f * u))
+                        drawCircle(gColor, lensR * u, Offset(cx * u, 48f * u), style = sw(1.0f))
+                    }
+                    drawLine(gColor, Offset(43.4f * u, 47.6f * u), Offset(56.6f * u, 47.6f * u), strokeWidth = 1.0f * u, cap = StrokeCap.Round)
+                    drawLine(gColor, Offset(33.4f * u, 47.2f * u), Offset(27.4f * u, 45.6f * u), strokeWidth = 1.0f * u, cap = StrokeCap.Round)
+                    drawLine(gColor, Offset(66.6f * u, 47.2f * u), Offset(72.6f * u, 45.6f * u), strokeWidth = 1.0f * u, cap = StrokeCap.Round)
+                }
+
+                // Nose.
+                drawOval(Color(0xFF23252F), Offset(47.55f * u, 48.2f * u), Size(4.9f * u, 3.3f * u))
+                drawCircle(Color.White.copy(alpha = 0.6f), 0.45f * u, Offset(49.1f * u, 49.0f * u))
+                drawLine(Color(0xFF23252F), Offset(50f * u, 51.3f * u), Offset(50f * u, 52.5f * u), strokeWidth = 1.0f * u, cap = StrokeCap.Round)
+
+                // Open smile with pink tongue.
+                val mouthH = 6.2f
+                val mouth = Path().apply {
+                    addOval(Rect(45.4f * u, 52.2f * u, 54.6f * u, (52.2f + mouthH) * u))
+                }
+                drawPath(mouth, Color(0xFF23252F))
+                clipPath(mouth) {
+                    drawOval(tonguePink, Offset(47.1f * u, 55.3f * u), Size(5.8f * u, 4.4f * u))
+                    drawArc(
+                        Color(0xFFD97C9A), startAngle = 10f, sweepAngle = 160f, useCenter = false,
+                        topLeft = Offset(48.1f * u, 56.2f * u), size = Size(3.8f * u, 2.4f * u),
+                        style = sw(0.55f)
+                    )
+                }
+                drawPath(mouth, outline, style = sw(0.85f))
+                drawArc(
+                    outline, startAngle = 200f, sweepAngle = 110f, useCenter = false,
+                    topLeft = Offset(42.6f * u, 51.3f * u), size = Size(4.4f * u, 2.4f * u),
+                    style = sw(0.85f)
+                )
+                drawArc(
+                    outline, startAngle = 230f, sweepAngle = 110f, useCenter = false,
+                    topLeft = Offset(53f * u, 51.3f * u), size = Size(4.4f * u, 2.4f * u),
+                    style = sw(0.85f)
+                )
+
+                // ---- Nightcap (not worn in the morning) ---------------------
+                if (hat) {
+                    val hatSwing = when (pose) {
+                        PandaState.CLIMBING_DOWN -> step * 7f
+                        PandaState.WALKING -> step * 4f
+                        PandaState.WAVING -> sin(t * 9f) * 3f
+                        else -> sin(t * 1.2f) * 2.5f
+                    }
+                    val cap = Path().apply {
+                        moveTo(27.4f * u, 25.4f * u)
+                        cubicTo(27f * u, 18.5f * u, 32.5f * u, 12.5f * u, 39.5f * u, 8.6f * u)
+                        cubicTo(44.5f * u, 5.8f * u, 49.5f * u, 4.2f * u, 54.5f * u, 4.4f * u)
+                        cubicTo(60.5f * u, 4.6f * u, 65f * u, 7.4f * u, 68.6f * u, 11f * u)
+                        cubicTo(71f * u, 13.4f * u, 73.4f * u, 14.8f * u, 76.4f * u, 14.6f * u)
+                        cubicTo(79.6f * u, 14.4f * u, 79.8f * u, 18.4f * u, 76.4f * u, 20.4f * u)
+                        cubicTo(74.4f * u, 21.6f * u, 71.6f * u, 21f * u, 70.4f * u, 19f * u)
+                        cubicTo(71f * u, 22f * u, 72.6f * u, 24f * u, 74.6f * u, 25f * u)
+                        lineTo(27.4f * u, 25.4f * u)
+                        close()
+                    }
+                    rotate(hatSwing, pivot = Offset(50f * u, 26f * u)) {
+                        drawPath(cap, Color(0xFF585E6E))
+                        clipPath(cap) {
+                            drawPath(
+                                Path().apply {
+                                    moveTo(63f * u, 9f * u)
+                                    cubicTo(68f * u, 12f * u, 72f * u, 15f * u, 77f * u, 16f * u)
+                                    lineTo(77f * u, 23f * u)
+                                    lineTo(66f * u, 23f * u)
+                                    cubicTo(69f * u, 18f * u, 67f * u, 13f * u, 63f * u, 9f * u)
+                                    close()
+                                },
+                                Color(0xFF484D60)
+                            )
+                            drawOval(Color(0xFF6E758B), Offset(34f * u, 12f * u), Size(19f * u, 7.5f * u))
+                        }
+                        drawPath(cap, outline, style = sw(1.15f))
+                    }
+
+                    // Wide white folded brim with blue-grey shading.
+                    val brim = Path().apply {
+                        moveTo(24.8f * u, 25.8f * u)
+                        cubicTo(30f * u, 21.8f * u, 42f * u, 20.8f * u, 50f * u, 20.8f * u)
+                        cubicTo(59f * u, 20.8f * u, 69f * u, 21.8f * u, 75.2f * u, 25f * u)
+                        cubicTo(73.8f * u, 29.2f * u, 63f * u, 32.2f * u, 50f * u, 32.2f * u)
+                        cubicTo(37f * u, 32.2f * u, 26.2f * u, 29.2f * u, 24.8f * u, 25.8f * u)
+                        close()
+                    }
+                    drawPath(brim, white)
+                    clipPath(brim) {
+                        drawOval(Color(0xFFB2C6E0), Offset(25.5f * u, 28.4f * u), Size(49f * u, 6.4f * u))
+                        drawOval(Color(0xFFD3DFF0), Offset(28f * u, 22f * u), Size(20f * u, 5f * u))
+                    }
+                    drawPath(brim, outline, style = sw(1.15f))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Small animated panda used inside the old companion panel. Kept so the
+ * companion UI compiles unchanged.
+ */
+@Composable
+fun DancingCompanion(playing: Boolean, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val enabled = remember { animationsEnabledNow(context) }
+    val clock = remember { mutableFloatStateOf(0f) }
+    val cycle = remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(enabled, playing) {
+        if (!enabled) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { now ->
+                val dt = (now - last) / 1_000_000_000f
+                last = now
+                clock.floatValue += dt
+                cycle.floatValue = (cycle.floatValue + dt * (if (playing) 1.6f else 0.5f)) % 1f
+            }
+        }
+    }
+
+    PandaMascot(
+        pose = if (playing) PandaState.WAVING else PandaState.STANDING,
+        modifier = modifier,
+        clock = { clock.floatValue },
+        cycle = { cycle.floatValue },
+        hat = true,
+        glasses = false,
+        onTimeline = true,
+        showShadow = false
+    )
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF0E0E10)
+@Composable
+private fun PandaMascotPreview() {
+    androidx.compose.material3.MaterialTheme {
+        PandaMascot(pose = PandaState.CLINGING, modifier = Modifier.size(120.dp), clock = { 1.5f })
+    }
+}
