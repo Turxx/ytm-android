@@ -203,7 +203,9 @@ fun MiniPlayer(playback: PlaybackManager, onExpand: () -> Unit) {
                     .fillMaxWidth()
                     .height(2.dp),
                 color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                gapSize = 0.dp,
+                drawStopIndicator = {}
             )
             Row(
                 modifier = Modifier
