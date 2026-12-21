@@ -20,6 +20,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.ytmrs.android.CoreClient
 import com.ytmrs.android.RecentStore
 import com.ytmrs.android.downloads.DownloadManager
@@ -123,6 +124,26 @@ class PlaybackManager private constructor(app: Context) {
     /** Video mode: play the picture of remote songs. */
     private var videoMode = false
     private var videoHeight = 0
+    /** Stream URLs resolved early for the next song. */
+    private var prefetchJob: Job? = null
+    private val streamCache = HashMap<String, CachedStream>()
+    private val videoHlsCache = HashMap<String, CachedVideoHls>()
+    /** True when the current song plays from an HLS playlist. */
+    private var currentHls = false
+
+    /** Retry a progressive load only twice, quickly, then let the HLS fallback run. */
+    private val quickErrors = object : LoadErrorHandlingPolicy {
+        override fun getRetryDelayMsFor(
+            loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
+        ): Long = if (loadErrorInfo.errorCount >= 2) C.TIME_UNSET else 300L * loadErrorInfo.errorCount
+
+        override fun getMinimumLoadableRetryCount(dataType: Int): Int = 2
+
+        override fun getFallbackSelectionFor(
+            fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
+            loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
+        ): LoadErrorHandlingPolicy.FallbackSelection? = null
+    }
 
     init {
         autoplay = AutoplayPrefs.enabled(context)
@@ -349,6 +370,9 @@ class PlaybackManager private constructor(app: Context) {
         generation++
         resolveJob?.cancel()
         autoplayJob?.cancel()
+        prefetchJob?.cancel()
+        streamCache.clear()
+        videoHlsCache.clear()
         autoStartIndex = -1
         tickerJob?.cancel()
         player.stop()
@@ -481,25 +505,18 @@ class PlaybackManager private constructor(app: Context) {
                     return@launch
                 }
                 if (videoMode) {
-                    val video = try {
-                        CoreClient.io { videoStream(track.id, VideoPrefs.maxHeight(context).toUInt()) }
-                    } catch (e: Exception) {
-                        if (gen != generation) return@launch
-                        // Video did not resolve: stay in video mode and try HLS.
-                        android.util.Log.w("YtmVideo", "video failed: ${e.message}")
-                        null
-                    }
-                    if (video != null) {
-                        if (gen != generation) return@launch
-                        playVideo(track, video)
-                        return@launch
-                    }
                     try {
-                        val hls = CoreClient.io { videoHls(track.id) }
+                        val hls = cachedVideoHls(track.id) ?: CoreClient.io { videoHls(track.id) }
                         if (gen != generation) return@launch
-                        videoHlsTried = true
                         playVideoHls(track, hls)
                         return@launch
+                    } catch (e: Exception) {
+                        if (gen != generation) return@launch
+                        android.util.Log.w("YtmVideo", "video HLS failed: ${e.message}; trying file")
+                    }
+                    val height = VideoPrefs.maxHeight(context)
+                    val video = try {
+                        CoreClient.io { videoStream(track.id, height.toUInt()) }
                     } catch (e: Exception) {
                         if (gen != generation) return@launch
                         state = state.copy(
@@ -510,23 +527,15 @@ class PlaybackManager private constructor(app: Context) {
                         )
                         return@launch
                     }
+                    if (gen != generation) return@launch
+                    playVideo(track, video)
+                    return@launch
                 }
-                val stream = CoreClient.io { stream(track.id) }
+                val stream = cachedStream(track.id) ?: resolvePlayableStream(track.id)
                 if (gen != generation) return@launch
                 playStream(track, stream)
             } catch (e: Exception) {
                 if (gen != generation) return@launch
-                if (!hlsTried) {
-                    hlsTried = true
-                    try {
-                        val stream = CoreClient.io { streamHls(track.id) }
-                        if (gen != generation) return@launch
-                        playStream(track, stream)
-                        return@launch
-                    } catch (_: Exception) {
-                        // Report the original resolve error below.
-                    }
-                }
                 state = state.copy(
                     loading = false,
                     playing = false,
@@ -539,6 +548,7 @@ class PlaybackManager private constructor(app: Context) {
 
     /** Play a downloaded song from app storage (works offline). */
     private fun playDownloaded(track: Track) {
+        currentHls = false
         val entry = DownloadManager.find(context, track.id)
         val uri = DownloadManager.uriFor(context, track.id)
         if (entry == null || uri == null) {
@@ -589,6 +599,7 @@ class PlaybackManager private constructor(app: Context) {
         }
         publish()
         maybeAutoplay(track)
+        prefetchNext()
     }
 
     /** Turn video on or off for the current remote song, keeping the playhead. */
@@ -616,8 +627,63 @@ class PlaybackManager private constructor(app: Context) {
         resolveAndPlay()
     }
 
+    private data class CachedStream(val info: StreamInfo, val at: Long)
+    private data class CachedVideoHls(val info: VideoHls, val at: Long)
+
+    private fun cachedStream(id: String): StreamInfo? {
+        val e = streamCache.remove(id) ?: return null
+        return if (System.currentTimeMillis() - e.at < 10 * 60_000L) e.info else null
+    }
+
+    private fun cachedVideoHls(id: String): VideoHls? {
+        val e = videoHlsCache.remove(id) ?: return null
+        return if (System.currentTimeMillis() - e.at < 10 * 60_000L) e.info else null
+    }
+
+    /** Resolve the next song while the current song plays, so it starts right away. */
+    private fun prefetchNext() {
+        val next = when {
+            index + 1 < playQueue.size -> playQueue[index + 1]
+            repeat == RepeatMode.ALL && playQueue.isNotEmpty() -> playQueue[0]
+            else -> null
+        } ?: return
+        if (LocalLibrary.isLocal(next.id) || DownloadManager.isDownloaded(context, next.id)) return
+        prefetchJob?.cancel()
+        if (videoMode) {
+            if (videoHlsCache[next.id] != null) return
+            prefetchJob = scope.launch {
+                runCatching {
+                    val h = CoreClient.io { videoHls(next.id) }
+                    if (videoMode) videoHlsCache[next.id] = CachedVideoHls(h, System.currentTimeMillis())
+                }
+            }
+        } else {
+            if (streamCache[next.id] != null) return
+            prefetchJob = scope.launch {
+                runCatching {
+                    val s = resolvePlayableStream(next.id)
+                    if (!videoMode) streamCache[next.id] = CachedStream(s, System.currentTimeMillis())
+                }
+            }
+        }
+    }
+
+    /**
+     * Resolve HLS first. This network uses two internet lines, and Google binds
+     * each file URL to one line's IP. File requests on the other line stop at
+     * 1 MiB with HTTP 403. HLS is not cut off and gives about the same bitrate.
+     */
+    private suspend fun resolvePlayableStream(id: String): StreamInfo {
+        return try {
+            CoreClient.io { streamHls(id) }
+        } catch (_: Exception) {
+            CoreClient.io { stream(id) }
+        }
+    }
+
     /** Play the video of a remote song, with its own audio when it has none. */
     private fun playVideo(track: Track, video: VideoStream) {
+        currentHls = false
         val artwork = track.thumbs
             .maxByOrNull { it.width.toLong() * it.height.toLong() }
             ?.url
@@ -637,7 +703,9 @@ class PlaybackManager private constructor(app: Context) {
             "playVideo ${video.itag} ${video.height}p audio=${video.audioUrl != null} " +
                 "host=${Uri.parse(video.url).host} audioHost=${video.audioUrl?.let { Uri.parse(it).host }}"
         )
-        val videoSource = ProgressiveMediaSource.Factory(http).createMediaSource(videoItem)
+        val videoSource = ProgressiveMediaSource.Factory(http)
+            .setLoadErrorHandlingPolicy(quickErrors)
+            .createMediaSource(videoItem)
         val source = if (video.audioUrl != null) {
             val audioItem = MediaItem.Builder()
                 .setUri(Uri.parse(video.audioUrl))
@@ -646,7 +714,9 @@ class PlaybackManager private constructor(app: Context) {
                 .build()
             MergingMediaSource(
                 videoSource,
-                ProgressiveMediaSource.Factory(http).createMediaSource(audioItem)
+                ProgressiveMediaSource.Factory(http)
+                    .setLoadErrorHandlingPolicy(quickErrors)
+                    .createMediaSource(audioItem)
             )
         } else {
             videoSource
@@ -678,10 +748,12 @@ class PlaybackManager private constructor(app: Context) {
         }
         publish()
         maybeAutoplay(track)
+        prefetchNext()
     }
 
     /** Play a song's video from its HLS manifest, keeping the video page open. */
     private fun playVideoHls(track: Track, hls: VideoHls) {
+        currentHls = true
         val artwork = track.thumbs
             .maxByOrNull { it.width.toLong() * it.height.toLong() }
             ?.url
@@ -735,34 +807,12 @@ class PlaybackManager private constructor(app: Context) {
         }
         publish()
         maybeAutoplay(track)
-    }
-
-    /** Reload the current video through HLS, keeping the playhead and video page. */
-    private fun retryVideoHls(track: Track) {
-        val gen = ++generation
-        resolveJob?.cancel()
-        player.stop()
-        state = state.copy(loading = true, buffering = false, playing = false, error = null)
-        resolveJob = scope.launch {
-            try {
-                val hls = CoreClient.io { videoHls(track.id) }
-                if (gen != generation) return@launch
-                playVideoHls(track, hls)
-            } catch (e: Exception) {
-                if (gen == generation) {
-                    state = state.copy(
-                        loading = false,
-                        buffering = false,
-                        playing = false,
-                        error = e.message ?: "Could not play this video"
-                    )
-                }
-            }
-        }
+        prefetchNext()
     }
 
     /** Play a song from the phone (MediaStore or a SAF folder). */
     private fun playLocal(track: Track) {
+        currentHls = false
         val uri = LocalLibrary.uriFor(context, track.id)
         if (uri == null) {
             state = state.copy(
@@ -812,9 +862,11 @@ class PlaybackManager private constructor(app: Context) {
         }
         publish()
         maybeAutoplay(track)
+        prefetchNext()
     }
 
     private fun playStream(track: Track, stream: StreamInfo) {
+        currentHls = stream.hls
         val artwork = track.thumbs
             .maxByOrNull { it.width.toLong() * it.height.toLong() }
             ?.url
@@ -833,6 +885,11 @@ class PlaybackManager private constructor(app: Context) {
             .buildUpon()
             .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
             .build()
+        android.util.Log.d(
+            "YtmVideo",
+            "playStream id=${track.id} hls=${stream.hls} itag=${stream.itag} bitrate=${stream.bitrate} " +
+                "opus=${stream.opus} host=${Uri.parse(stream.url).host}"
+        )
         val source = if (stream.hls) {
             val hlsHttp = DefaultHttpDataSource.Factory()
                 .setUserAgent(stream.userAgent)
@@ -842,6 +899,7 @@ class PlaybackManager private constructor(app: Context) {
             HlsMediaSource.Factory(hlsHttp).createMediaSource(item)
         } else {
             ProgressiveMediaSource.Factory(ChunkedHttpDataSource.Factory(stream.userAgent))
+                .setLoadErrorHandlingPolicy(quickErrors)
                 .createMediaSource(item)
         }
         val durationMs = stream.durationMs.toLong().takeIf { it > 0 } ?: state.durationMs
@@ -872,6 +930,7 @@ class PlaybackManager private constructor(app: Context) {
         }
         publish()
         maybeAutoplay(track)
+        prefetchNext()
     }
 
     private fun advance(auto: Boolean) {
@@ -928,7 +987,7 @@ class PlaybackManager private constructor(app: Context) {
                 "${error.cause?.javaClass?.simpleName}: ${error.cause?.message}"
         )
         if (videoMode && !LocalLibrary.isLocal(track.id) && !DownloadManager.isDownloaded(context, track.id)) {
-            // Stay on the video page: try the HLS video instead of switching to the song.
+            // Stay on the video page: try the file video instead of switching to the song.
             if (videoHlsTried) {
                 state = state.copy(
                     playing = false,
@@ -941,7 +1000,27 @@ class PlaybackManager private constructor(app: Context) {
             videoHlsTried = true
             resumeMs = player.currentPosition.coerceAtLeast(0L)
             resumeTrackId = track.id
-            retryVideoHls(track)
+            android.util.Log.d("YtmVideo", "video file fallback at ${resumeMs}ms")
+            val gen = ++generation
+            resolveJob?.cancel()
+            state = state.copy(loading = true, buffering = false, playing = false)
+            resolveJob = scope.launch {
+                try {
+                    val height = VideoPrefs.maxHeight(context)
+                    val video = CoreClient.io { videoStream(track.id, height.toUInt()) }
+                    if (gen != generation) return@launch
+                    playVideo(track, video)
+                } catch (e: Exception) {
+                    if (gen == generation) {
+                        state = state.copy(
+                            loading = false,
+                            buffering = false,
+                            playing = false,
+                            error = e.message ?: "Could not play this video"
+                        )
+                    }
+                }
+            }
             return
         }
         if (LocalLibrary.isLocal(track.id) || DownloadManager.isDownloaded(context, track.id)) {
@@ -954,18 +1033,23 @@ class PlaybackManager private constructor(app: Context) {
             return
         }
         if (!hlsTried) {
-            // The progressive file URL was refused or cut off: try HLS once,
-            // and keep the playhead so the song does not start again.
+            // Try the other stream type once and keep the playhead so the song
+            // does not start again.
             hlsTried = true
             resumeMs = maxOf(player.currentPosition, state.positionMs).coerceAtLeast(0L)
             resumeTrackId = track.id
-            android.util.Log.d("YtmVideo", "audio HLS fallback at ${resumeMs}ms")
+            val tryHls = !currentHls
+            android.util.Log.d(
+                "YtmVideo",
+                if (tryHls) "audio HLS fallback at ${resumeMs}ms" else "audio file fallback at ${resumeMs}ms"
+            )
             val gen = ++generation
             resolveJob?.cancel()
             state = state.copy(loading = true, buffering = false, playing = false)
             resolveJob = scope.launch {
                 try {
-                    val stream = CoreClient.io { streamHls(track.id) }
+                    val stream = if (tryHls) CoreClient.io { streamHls(track.id) }
+                    else CoreClient.io { stream(track.id) }
                     if (gen != generation) return@launch
                     playStream(track, stream)
                 } catch (e: Exception) {

@@ -88,43 +88,70 @@ class ChunkedHttpDataSource(private val userAgent: String) : BaseDataSource(/* i
             .header("Accept-Encoding", "identity")
             .header("Range", "bytes=$start-$end")
             .build()
-        val response = try {
-            http.newCall(request).execute()
-        } catch (e: IOException) {
-            throw IOException("Could not connect: ${e.message}", e)
-        }
-        val code = response.code
-        if (code == 416) {
-            response.close()
-            eof = true
-            return
-        }
-        if (code != 200 && code != 206) {
-            response.close()
-            throw IOException("Server returned HTTP $code")
-        }
-        val body = response.body ?: run {
-            response.close()
-            throw IOException("Empty response")
-        }
-        val input = body.byteStream()
-        val contentRange = response.header("Content-Range")
-        val total = contentRange?.substringAfterLast('/')?.toLongOrNull()
-        if (total != null && total > 0) totalSize = total
-        // A server that ignores Range sends the whole file from byte 0.
-        if (code == 200 && start > 0) {
-            var skip = start
-            while (skip > 0) {
-                val skipped = input.skip(skip)
-                if (skipped <= 0) {
-                    if (input.read() < 0) break
-                    skip -= 1
-                } else {
-                    skip -= skipped
-                }
+        var lastCode = 0
+        var lastReason = ""
+        var lastHost = ""
+        for (attempt in 1..MAX_TRIES) {
+            val response = try {
+                http.newCall(request).execute()
+            } catch (e: IOException) {
+                throw IOException("Could not connect: ${e.message}", e)
             }
+            val code = response.code
+            if (code == 416) {
+                response.close()
+                eof = true
+                return
+            }
+            if (code == 200 || code == 206) {
+                val body = response.body ?: run {
+                    response.close()
+                    throw IOException("Empty response")
+                }
+                val input = body.byteStream()
+                val contentRange = response.header("Content-Range")
+                val total = contentRange?.substringAfterLast('/')?.toLongOrNull()
+                if (total != null && total > 0) totalSize = total
+                // A server that ignores Range sends the whole file from byte 0.
+                if (code == 200 && start > 0) {
+                    var skip = start
+                    while (skip > 0) {
+                        val skipped = input.skip(skip)
+                        if (skipped <= 0) {
+                            if (input.read() < 0) break
+                            skip -= 1
+                        } else {
+                            skip -= skipped
+                        }
+                    }
+                }
+                stream = input
+                if (attempt > 1) {
+                    android.util.Log.d(
+                        "YtmVideo",
+                        "stream ok after $attempt tries bytes=$start-$end final=${response.request.url.host}"
+                    )
+                }
+                return
+            }
+            lastCode = code
+            lastHost = response.request.url.host
+            lastReason = runCatching {
+                response.body?.string()?.replace('\n', ' ')?.take(120)
+            }.getOrNull().orEmpty()
+            response.close()
+            // This network uses two internet lines. A stream URL is tied to
+            // one line; a pooled connection on the other line gets 403 or a
+            // redirect chain that ends badly. Drop pooled connections so the
+            // next try opens a fresh one and can land on the right line.
+            http.connectionPool.evictAll()
+            if (attempt < MAX_TRIES) Thread.sleep(120L)
         }
-        stream = input
+        android.util.Log.w(
+            "YtmVideo",
+            "stream HTTP $lastCode bytes=$start-$end final=$lastHost body=$lastReason"
+        )
+        throw IOException("Server returned HTTP $lastCode")
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -187,5 +214,6 @@ class ChunkedHttpDataSource(private val userAgent: String) : BaseDataSource(/* i
 
     companion object {
         private const val CHUNK = 128 * 1024L
+        private const val MAX_TRIES = 4
     }
 }
