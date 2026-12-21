@@ -9,20 +9,29 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.geometry.Offset as ComposeOffset
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -60,7 +69,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Dialog
+import kotlin.math.roundToInt
+import kotlin.random.Random
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +91,7 @@ import com.ytmrs.android.playback.PlaybackManager
 import com.ytmrs.core.SearchFilter
 import com.ytmrs.core.Track
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -461,8 +478,9 @@ fun DancingCompanion(playing: Boolean, modifier: Modifier = Modifier) {
         label = "note"
     )
 
-    val bodyColor = MaterialTheme.colorScheme.primary
-    val mouthColor = MaterialTheme.colorScheme.onPrimary
+    val ink = Color(0xFF16161A)
+    val fur = Color(0xFFF8F8FC)
+    val pink = Color(0xFFFF9DB4)
     val noteColor = MaterialTheme.colorScheme.primary
     val amplitude = if (playing) 1f else 0.25f
 
@@ -470,11 +488,11 @@ fun DancingCompanion(playing: Boolean, modifier: Modifier = Modifier) {
         val w = size.width
         val h = size.height
         val cx = w * 0.5f
-        val bob = bounce * h * 0.055f * amplitude
+        val bob = bounce * h * 0.06f * amplitude
         val cy = h * 0.50f - bob
-        val bodyW = w * 0.54f
-        val bodyH = h * 0.52f
-        val tilt = sway * 7f * amplitude
+        val bodyW = w * 0.56f
+        val bodyH = h * 0.54f
+        val tilt = sway * 9f * amplitude
 
         // Soft shadow on the floor.
         drawOval(
@@ -483,84 +501,115 @@ fun DancingCompanion(playing: Boolean, modifier: Modifier = Modifier) {
             size = Size(bodyW * 0.84f, h * 0.07f)
         )
 
-        // Feet.
-        val footW = bodyW * 0.22f
-        val footH = h * 0.10f
-        drawOval(
-            color = bodyColor,
-            topLeft = Offset(cx - bodyW * 0.30f, h * 0.77f - bob * 0.4f),
-            size = Size(footW, footH)
-        )
-        drawOval(
-            color = bodyColor,
-            topLeft = Offset(cx + bodyW * 0.08f, h * 0.77f - bob * 0.4f),
-            size = Size(footW, footH)
-        )
+        rotate(degrees = tilt, pivot = Offset(cx, cy + bodyH * 0.55f)) {
+            // Panda legs.
+            val footW = bodyW * 0.26f
+            val footH = h * 0.11f
+            drawOval(
+                color = ink,
+                topLeft = Offset(cx - bodyW * 0.34f, h * 0.78f - bob * 0.4f),
+                size = Size(footW, footH)
+            )
+            drawOval(
+                color = ink,
+                topLeft = Offset(cx + bodyW * 0.08f, h * 0.78f - bob * 0.4f),
+                size = Size(footW, footH)
+            )
 
-        rotate(degrees = tilt, pivot = Offset(cx, cy + bodyH * 0.5f)) {
-            // Waving arms.
-            val armSwing = wave * 0.34f * amplitude
-            val armWidth = bodyW * 0.11f
+            // White belly.
+            drawOval(
+                color = fur,
+                topLeft = Offset(cx - bodyW * 0.40f, cy + bodyH * 0.02f),
+                size = Size(bodyW * 0.80f, bodyH * 0.78f)
+            )
+
+            // Waving black arms.
+            val armSwing = wave * 0.36f * amplitude
+            val armWidth = bodyW * 0.15f
             drawLine(
-                color = bodyColor,
-                start = Offset(cx - bodyW * 0.44f, cy + bodyH * 0.02f),
-                end = Offset(cx - bodyW * 0.82f, cy - bodyH * (0.16f + armSwing)),
+                color = ink,
+                start = Offset(cx - bodyW * 0.40f, cy + bodyH * 0.12f),
+                end = Offset(cx - bodyW * 0.80f, cy - bodyH * (0.02f - armSwing)),
                 strokeWidth = armWidth,
                 cap = StrokeCap.Round
             )
             drawLine(
-                color = bodyColor,
-                start = Offset(cx + bodyW * 0.44f, cy + bodyH * 0.02f),
-                end = Offset(cx + bodyW * 0.82f, cy - bodyH * (0.16f - armSwing)),
+                color = ink,
+                start = Offset(cx + bodyW * 0.40f, cy + bodyH * 0.12f),
+                end = Offset(cx + bodyW * 0.80f, cy - bodyH * (0.02f + armSwing)),
                 strokeWidth = armWidth,
                 cap = StrokeCap.Round
             )
 
-            // Body.
-            drawRoundRect(
-                color = bodyColor,
-                topLeft = Offset(cx - bodyW * 0.5f, cy - bodyH * 0.5f),
-                size = Size(bodyW, bodyH),
-                cornerRadius = CornerRadius(bodyW * 0.38f, bodyW * 0.38f)
+            // Black ears behind the head.
+            val earR = bodyW * 0.19f
+            drawCircle(ink, earR, Offset(cx - bodyW * 0.40f, cy - bodyH * 0.46f))
+            drawCircle(ink, earR, Offset(cx + bodyW * 0.40f, cy - bodyH * 0.46f))
+
+            // White head.
+            val headR = bodyW * 0.54f
+            val headCy = cy - bodyH * 0.08f
+            drawCircle(fur, headR, Offset(cx, headCy))
+
+            // Black eye patches.
+            val patchW = headR * 0.50f
+            val patchH = headR * 0.66f
+            val eyeY = headCy - headR * 0.04f
+            val leftX = cx - headR * 0.36f
+            val rightX = cx + headR * 0.36f
+            rotate(degrees = 18f, pivot = Offset(leftX, eyeY)) {
+                drawOval(
+                    color = ink,
+                    topLeft = Offset(leftX - patchW * 0.5f, eyeY - patchH * 0.5f),
+                    size = Size(patchW, patchH)
+                )
+            }
+            rotate(degrees = -18f, pivot = Offset(rightX, eyeY)) {
+                drawOval(
+                    color = ink,
+                    topLeft = Offset(rightX - patchW * 0.5f, eyeY - patchH * 0.5f),
+                    size = Size(patchW, patchH)
+                )
+            }
+
+            // Eyes with a little shine.
+            val eyeR = headR * 0.115f
+            val pupilShift = sway * eyeR * 0.35f
+            drawCircle(fur, eyeR, Offset(leftX + pupilShift, eyeY))
+            drawCircle(fur, eyeR, Offset(rightX + pupilShift, eyeY))
+            drawCircle(ink, eyeR * 0.45f, Offset(leftX + pupilShift, eyeY + eyeR * 0.12f))
+            drawCircle(ink, eyeR * 0.45f, Offset(rightX + pupilShift, eyeY + eyeR * 0.12f))
+
+            // Nose and smile.
+            val noseY = headCy + headR * 0.26f
+            drawOval(
+                color = ink,
+                topLeft = Offset(cx - headR * 0.11f, noseY - headR * 0.07f),
+                size = Size(headR * 0.22f, headR * 0.14f)
             )
-
-            // Eyes.
-            val eyeR = bodyW * 0.13f
-            val eyeY = cy - bodyH * 0.12f
-            val leftEyeX = cx - bodyW * 0.19f
-            val rightEyeX = cx + bodyW * 0.19f
-            drawCircle(Color.White, eyeR, Offset(leftEyeX, eyeY))
-            drawCircle(Color.White, eyeR, Offset(rightEyeX, eyeY))
-            val pupilShift = sway * eyeR * 0.25f
-            val pupilR = eyeR * 0.52f
-            val pupilColor = Color(0xFF1A1A1E)
-            drawCircle(pupilColor, pupilR, Offset(leftEyeX + pupilShift, eyeY + eyeR * 0.12f))
-            drawCircle(pupilColor, pupilR, Offset(rightEyeX + pupilShift, eyeY + eyeR * 0.12f))
-
-            // Smile.
-            val mouthW = bodyW * 0.36f
-            val mouthH = bodyH * 0.24f
+            val mouthW = headR * 0.42f
+            val mouthH = headR * 0.26f
             drawArc(
-                color = mouthColor,
-                startAngle = 20f,
-                sweepAngle = 140f,
+                color = ink,
+                startAngle = 25f,
+                sweepAngle = 130f,
                 useCenter = false,
-                topLeft = Offset(cx - mouthW * 0.5f, cy + bodyH * 0.02f),
+                topLeft = Offset(cx - mouthW * 0.5f, noseY + headR * 0.05f),
                 size = Size(mouthW, mouthH),
-                style = Stroke(width = bodyW * 0.055f, cap = StrokeCap.Round)
+                style = Stroke(width = headR * 0.055f, cap = StrokeCap.Round)
             )
 
-            // Cheeks.
-            val cheekAlpha = 0.28f * (0.6f + 0.4f * amplitude)
+            // Pink cheeks.
+            val cheekAlpha = 0.55f * (0.6f + 0.4f * amplitude)
             drawCircle(
-                Color.White.copy(alpha = cheekAlpha),
-                bodyW * 0.07f,
-                Offset(cx - bodyW * 0.35f, cy + bodyH * 0.10f)
+                pink.copy(alpha = cheekAlpha),
+                headR * 0.13f,
+                Offset(cx - headR * 0.56f, headCy + headR * 0.26f)
             )
             drawCircle(
-                Color.White.copy(alpha = cheekAlpha),
-                bodyW * 0.07f,
-                Offset(cx + bodyW * 0.35f, cy + bodyH * 0.10f)
+                pink.copy(alpha = cheekAlpha),
+                headR * 0.13f,
+                Offset(cx + headR * 0.56f, headCy + headR * 0.26f)
             )
         }
 
@@ -590,6 +639,155 @@ fun DancingCompanion(playing: Boolean, modifier: Modifier = Modifier) {
                 strokeWidth = r * 0.3f,
                 cap = StrokeCap.Round
             )
+        }
+    }
+}
+
+/**
+ * Floating panda companion shown on every screen. It wanders around, dances
+ * while music plays, follows your finger when dragged and suggests a song.
+ * Tap it to open the request panel (suggestions, voice or text search).
+ */
+@Composable
+fun FloatingPanda(playback: PlaybackManager) {
+    val context = LocalContext.current
+    val state = playback.state
+    var open by remember { mutableStateOf(false) }
+    var bubble by remember { mutableStateOf<String?>(null) }
+
+    // Pick a suggestion whenever the song changes, then keep it in the bubble for a while.
+    LaunchedEffect(state.current?.id) {
+        bubble = null
+        val track = state.current
+        if (track != null) {
+            val found = runCatching {
+                withContext(Dispatchers.IO) {
+                    Autoplay.recommend(context.applicationContext, track, state.queue)
+                }
+            }.getOrDefault(emptyList())
+            if (found.isNotEmpty()) {
+                bubble = "Try: ${found.first().title}"
+            }
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val sizeDp = 78.dp
+        val sizePx = with(density) { sizeDp.toPx() }
+        val maxX = with(density) { (maxWidth - sizeDp).toPx().coerceAtLeast(0f) }
+        val maxY = with(density) { (maxHeight - sizeDp - 96.dp).toPx().coerceAtLeast(0f) }
+        val position = remember(maxX, maxY) {
+            Animatable(ComposeOffset(maxX * 0.82f, maxY * 0.72f), ComposeOffset.VectorConverter)
+        }
+        val scope = rememberCoroutineScope()
+
+        // Wander to a new spot every few seconds.
+        LaunchedEffect(maxX, maxY) {
+            while (true) {
+                delay(if (state.playing) 4200 else 6500)
+                if (!open) {
+                    val target = ComposeOffset(
+                        Random.nextFloat() * maxX,
+                        Random.nextFloat() * maxY
+                    )
+                    position.animateTo(
+                        target,
+                        tween(durationMillis = 2200, easing = FastOutSlowInEasing)
+                    )
+                }
+            }
+        }
+
+        // Rock the whole panda side to side while the music plays.
+        val wobble = rememberInfiniteTransition(label = "pandaFloat")
+        val rock by wobble.animateFloat(
+            initialValue = -6f,
+            targetValue = 6f,
+            animationSpec = infiniteRepeatable(
+                tween(if (state.playing) 420 else 1800, easing = FastOutSlowInEasing),
+                RepeatMode.Reverse
+            ),
+            label = "rock"
+        )
+        val hop by wobble.animateFloat(
+            initialValue = 0f,
+            targetValue = if (state.playing) -10f else -3f,
+            animationSpec = infiniteRepeatable(
+                tween(if (state.playing) 320 else 1400, easing = FastOutSlowInEasing),
+                RepeatMode.Reverse
+            ),
+            label = "hop"
+        )
+
+        Column(
+            modifier = Modifier
+                .offset { IntOffset(position.value.x.roundToInt(), position.value.y.roundToInt()) }
+                .width(sizeDp + 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            val text = bubble
+            if (text != null && !open) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 3.dp,
+                    modifier = Modifier.padding(bottom = 2.dp)
+                ) {
+                    Text(
+                        text = text,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(sizeDp)
+                    .offset(y = with(density) { hop.dp })
+                    .graphicsLayer { rotationZ = rock }
+                    .pointerInput(maxX, maxY) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            scope.launch {
+                                val nx = (position.value.x + dragAmount.x).coerceIn(0f, maxX)
+                                val ny = (position.value.y + dragAmount.y).coerceIn(0f, maxY)
+                                position.snapTo(ComposeOffset(nx, ny))
+                            }
+                        }
+                    }
+                    .clickable {
+                        if (state.current != null) open = true
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                DancingCompanion(playing = state.playing, modifier = Modifier.size(sizeDp))
+            }
+        }
+    }
+
+    if (open) {
+        Dialog(onDismissRequest = { open = false }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
+            ) {
+                Box(Modifier.padding(12.dp)) {
+                    if (state.current != null) {
+                        CompanionBar(playback = playback)
+                    } else {
+                        Text(
+                            text = "Play a song first. Then I can suggest the next one.",
+                            modifier = Modifier.padding(16.dp),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+            }
         }
     }
 }

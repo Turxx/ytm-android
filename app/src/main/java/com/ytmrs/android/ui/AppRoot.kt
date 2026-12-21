@@ -270,6 +270,9 @@ fun AppRoot() {
                 }
             }
         }
+        if (!nowPlaying) {
+            FloatingPanda(playback = playback)
+        }
         if (nowPlaying && playbackState.current != null) {
             NowPlayingScreen(
                 playback = playback,

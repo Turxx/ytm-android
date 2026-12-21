@@ -7,6 +7,22 @@ the app calls it over UniFFI.
 
 See [PORTING.md](PORTING.md) for the full analysis and the milestone plan.
 
+## Features
+
+- Search and browse YouTube Music as a guest or with your Google account.
+- Play songs, albums, playlists and the Home feed with a queue, shuffle and
+  repeat.
+- Synced lyrics, including a lock-screen lyrics view.
+- Offline downloads and SponsorBlock skipping.
+- Listen Together rooms and Last.fm scrobbling.
+- Local library scanning and playlist transfer from Spotify, CSV or text.
+- Dynamic cover-art background and Material You themes.
+- **Prax**, the panda companion: a floating panda that moves around the app,
+  dances with the music, suggests the next song and takes song requests by
+  voice or text.
+- Built-in updater: checks GitHub releases, downloads the new APK and installs
+  it in place, keeping your data.
+
 ## Layout
 
 - `app/` - Android app (Compose UI, Media3, platform glue).
@@ -42,11 +58,25 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n com.ytmrs.android/.MainActivity
 ```
 
+Release build:
+
+```bash
+./gradlew assembleRelease
+```
+
 Instrumented smoke test (needs a device or emulator):
 
 ```bash
 ./gradlew connectedDebugAndroidTest
 ```
+
+## Download
+
+APKs are published on the
+[Releases](https://github.com/Turxx/ytm-android/releases) page as
+`ytm-android.apk`. Install a release APK over an older version to keep your
+data. After that, the app can update itself from Settings or with the update
+popup on app open.
 
 ## Milestones
 
@@ -54,11 +84,11 @@ Instrumented smoke test (needs a device or emulator):
 - [x] 2. Anonymous search and browse.
 - [x] 3. Stream playback, queue, shuffle and repeat.
 - [x] 4. Sign-in, feed, library, likes and history.
-- [ ] 5. Synced word-by-word lyrics.
-- [ ] 6. Offline downloads and SponsorBlock.
-- [ ] 7. Listen together and Last.fm.
-- [ ] 8. Themes and animated background.
-- [ ] 9. Spotify transfer and uploads.
+- [x] 5. Synced word-by-word lyrics.
+- [x] 6. Offline downloads and SponsorBlock.
+- [x] 7. Listen together and Last.fm.
+- [x] 8. Themes and animated background.
+- [x] 9. Spotify transfer and uploads.
 
 ## License
 
