@@ -26,7 +26,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -35,11 +37,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +56,8 @@ import com.ytmrs.android.jam.JamManager
 import com.ytmrs.android.playback.AutoplayPrefs
 import com.ytmrs.android.playback.PlaybackManager
 import com.ytmrs.android.lyrics.LockLyricsActivity
+import com.ytmrs.android.UpdateChecker
+import kotlinx.coroutines.launch
 import com.ytmrs.android.lyrics.LyricsBackdrop
 import com.ytmrs.android.lyrics.LyricsCoordinator
 import com.ytmrs.android.lyrics.LyricsStatus
@@ -85,6 +91,10 @@ fun SettingsScreen(homeVm: HomeViewModel) {
     val playback = remember { PlaybackManager.get(context) }
     val playbackState = playback.state
     var autoplayWindow by remember { mutableIntStateOf(AutoplayPrefs.window(context)) }
+    val scope = rememberCoroutineScope()
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<UpdateChecker.UpdateInfo?>(null) }
+    var updateMessage by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -435,6 +445,47 @@ fun SettingsScreen(homeVm: HomeViewModel) {
                 }
             }
         }
+
+        // Updates.
+        item {
+            SettingsSection("UPDATES") {
+                Text(
+                    text = "Current version: ${com.ytmrs.android.BuildConfig.VERSION_NAME}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        UpdateChecker.resetDownload()
+                        checkingUpdate = true
+                        scope.launch {
+                            val info = UpdateChecker.check()
+                            checkingUpdate = false
+                            if (info != null) {
+                                updateInfo = info
+                            } else {
+                                updateMessage = "You are on the latest version."
+                            }
+                        }
+                    },
+                    enabled = !checkingUpdate,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (checkingUpdate) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.width(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Checking…")
+                    } else {
+                        Text("Check for updates")
+                    }
+                }
+            }
+        }
     }
 
     if (showJam) {
@@ -460,6 +511,80 @@ fun SettingsScreen(homeVm: HomeViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { showBatteryHelp = false }) { Text("Not now") }
+            }
+        )
+    }
+
+    if (updateInfo != null) {
+        val info = updateInfo!!
+        val downloadState by UpdateChecker.downloadState.collectAsState()
+        LaunchedEffect(downloadState) {
+            val ready = downloadState as? UpdateChecker.DownloadState.Ready
+            if (ready != null) {
+                UpdateChecker.install(context, ready.file)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = {
+                if (downloadState !is UpdateChecker.DownloadState.Downloading) {
+                    updateInfo = null
+                    UpdateChecker.resetDownload()
+                }
+            },
+            title = { Text("Update available") },
+            text = {
+                when (downloadState) {
+                    is UpdateChecker.DownloadState.Idle -> Text(
+                        "Version ${info.version} is available. You have ${com.ytmrs.android.BuildConfig.VERSION_NAME}. Download now to update in place; your data is kept."
+                    )
+                    is UpdateChecker.DownloadState.Downloading -> {
+                        val p = (downloadState as UpdateChecker.DownloadState.Downloading).progress
+                        Column {
+                            Text("Downloading update…")
+                            Spacer(Modifier.height(8.dp))
+                            if (p >= 0f) {
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    progress = p,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text("${(p * 100).toInt()}%", fontSize = 12.sp)
+                            } else {
+                                androidx.compose.material3.CircularProgressIndicator()
+                            }
+                        }
+                    }
+                    is UpdateChecker.DownloadState.Ready -> Text("Download complete. Installing…")
+                    is UpdateChecker.DownloadState.Error -> Text(
+                        "Download failed: ${(downloadState as UpdateChecker.DownloadState.Error).message}"
+                    )
+                }
+            },
+            confirmButton = {
+                when (downloadState) {
+                    is UpdateChecker.DownloadState.Idle ->
+                        TextButton(onClick = { UpdateChecker.startDownload(context, info) }) { Text("Download") }
+                    is UpdateChecker.DownloadState.Error ->
+                        TextButton(onClick = { UpdateChecker.startDownload(context, info) }) { Text("Retry") }
+                    else -> { }
+                }
+            },
+            dismissButton = {
+                if (downloadState !is UpdateChecker.DownloadState.Downloading) {
+                    TextButton(onClick = {
+                        updateInfo = null
+                        UpdateChecker.resetDownload()
+                    }) { Text("Later") }
+                }
+            }
+        )
+    }
+    if (updateMessage != null) {
+        AlertDialog(
+            onDismissRequest = { updateMessage = null },
+            title = { Text("Updates") },
+            text = { Text(updateMessage!!) },
+            confirmButton = {
+                TextButton(onClick = { updateMessage = null }) { Text("OK") }
             }
         )
     }

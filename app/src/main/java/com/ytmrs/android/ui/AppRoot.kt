@@ -10,6 +10,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -25,18 +28,23 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ytmrs.android.SignInActivity
@@ -70,6 +78,7 @@ fun AppRoot() {
     val scope = rememberCoroutineScope()
     var nowPlaying by remember { mutableStateOf(false) }
     var askedNotifications by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<com.ytmrs.android.UpdateChecker.UpdateInfo?>(null) }
 
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -148,6 +157,9 @@ fun AppRoot() {
     }
     LaunchedEffect(playbackState.current?.id) {
         if (playbackState.current == null) nowPlaying = false
+    }
+    LaunchedEffect(Unit) {
+        updateInfo = com.ytmrs.android.UpdateChecker.check()
     }
 
     BackHandler(enabled = backStack.size > 1 && !nowPlaying, onBack = goBack)
@@ -258,6 +270,74 @@ fun AppRoot() {
                 onOpenArtist = { artistId ->
                     nowPlaying = false
                     backStack.add(Screen.Artist(artistId))
+                }
+            )
+        }
+        val pendingUpdate = updateInfo
+        val downloadState by com.ytmrs.android.UpdateChecker.downloadState.collectAsState()
+        if (pendingUpdate != null) {
+            // Auto-install once the download finishes.
+            LaunchedEffect(downloadState) {
+                val ready = downloadState as? com.ytmrs.android.UpdateChecker.DownloadState.Ready
+                if (ready != null) {
+                    com.ytmrs.android.UpdateChecker.install(context, ready.file)
+                }
+            }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = {
+                    if (downloadState !is com.ytmrs.android.UpdateChecker.DownloadState.Downloading) {
+                        updateInfo = null
+                        com.ytmrs.android.UpdateChecker.resetDownload()
+                    }
+                },
+                title = { Text("Update available") },
+                text = {
+                    when (downloadState) {
+                        is com.ytmrs.android.UpdateChecker.DownloadState.Idle -> Text(
+                            "Version ${pendingUpdate.version} is available. You have ${com.ytmrs.android.BuildConfig.VERSION_NAME}. Download now to update in place; your data is kept."
+                        )
+                        is com.ytmrs.android.UpdateChecker.DownloadState.Downloading -> {
+                            val p = (downloadState as com.ytmrs.android.UpdateChecker.DownloadState.Downloading).progress
+                            Column {
+                                Text("Downloading update…")
+                                Spacer(Modifier.height(8.dp))
+                                if (p >= 0f) {
+                                    androidx.compose.material3.LinearProgressIndicator(
+                                        progress = p,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text("${(p * 100).toInt()}%", fontSize = 12.sp)
+                                } else {
+                                    androidx.compose.material3.CircularProgressIndicator()
+                                }
+                            }
+                        }
+                        is com.ytmrs.android.UpdateChecker.DownloadState.Ready -> Text("Download complete. Installing…")
+                        is com.ytmrs.android.UpdateChecker.DownloadState.Error -> Text(
+                            "Download failed: ${(downloadState as com.ytmrs.android.UpdateChecker.DownloadState.Error).message}"
+                        )
+                    }
+                },
+                confirmButton = {
+                    when (downloadState) {
+                        is com.ytmrs.android.UpdateChecker.DownloadState.Idle ->
+                            TextButton(onClick = {
+                                com.ytmrs.android.UpdateChecker.startDownload(context, pendingUpdate)
+                            }) { Text("Download") }
+                        is com.ytmrs.android.UpdateChecker.DownloadState.Error ->
+                            TextButton(onClick = {
+                                com.ytmrs.android.UpdateChecker.startDownload(context, pendingUpdate)
+                            }) { Text("Retry") }
+                        else -> { }
+                    }
+                },
+                dismissButton = {
+                    if (downloadState !is com.ytmrs.android.UpdateChecker.DownloadState.Downloading) {
+                        TextButton(onClick = {
+                            updateInfo = null
+                            com.ytmrs.android.UpdateChecker.resetDownload()
+                        }) { Text("Later") }
+                    }
                 }
             )
         }
