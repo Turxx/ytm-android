@@ -50,31 +50,34 @@ fun DynamicBackground(
     playing: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val url = remember(thumbs) { thumbUrl(thumbs, 544) }
+    // A smaller cover is enough under the heavy blur, and it costs less to draw.
+    val url = remember(thumbs) { thumbUrl(thumbs, 360) }
     val transition = rememberInfiniteTransition(label = "dynamicBackground")
-    val loop = if (playing) 9000 else 16000
+    val loop = if (playing) 4200 else 8000
+    // Scale stays above ~1.3 so the turned and drifting layer always covers
+    // the screen corners and no black edge shows.
     val scale by transition.animateFloat(
-        initialValue = 1.08f,
-        targetValue = 1.22f,
+        initialValue = 1.32f,
+        targetValue = 1.46f,
         animationSpec = infiniteRepeatable(tween(loop, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "bgScale"
     )
     val driftX by transition.animateFloat(
         initialValue = -28f,
         targetValue = 28f,
-        animationSpec = infiniteRepeatable(tween(loop + 3000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween((loop * 5 / 4), easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "bgDriftX"
     )
     val driftY by transition.animateFloat(
         initialValue = 22f,
         targetValue = -22f,
-        animationSpec = infiniteRepeatable(tween(loop + 5000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween((loop * 3 / 2), easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "bgDriftY"
     )
     val rotation by transition.animateFloat(
         initialValue = -3f,
         targetValue = 3f,
-        animationSpec = infiniteRepeatable(tween(loop + 7000, easing = LinearEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween((loop * 9 / 5), easing = LinearEasing), RepeatMode.Reverse),
         label = "bgRotation"
     )
     Box(modifier = modifier) {
@@ -92,7 +95,7 @@ fun DynamicBackground(
                         translationY = driftY * density
                         rotationZ = rotation
                     }
-                    .blur(60.dp)
+                    .blur(32.dp)
             )
         }
         Box(
@@ -130,7 +133,7 @@ fun LyricsBackdropBackground(
                 modifier = Modifier.fillMaxSize()
             )
             LyricsBackdrop.COVER -> {
-                val url = remember(thumbs) { thumbUrl(thumbs, 720) }
+                val url = remember(thumbs) { thumbUrlHigh(thumbs) }
                 if (url != null) {
                     AsyncImage(
                         model = url,

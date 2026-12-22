@@ -131,6 +131,14 @@ import kotlin.math.roundToInt
 
 private data class ArtworkPalette(val top: Color, val bottom: Color)
 
+/** Video availability checked this session, by song id. */
+private val videoAvailableCache = mutableMapOf<String, Boolean>()
+
+/** True while the movie-style video player covers the screen. */
+object VideoFullscreenState {
+    var active by mutableStateOf(false)
+}
+
 private fun blend(a: Color, b: Color, t: Float): Color {
     val f = t.coerceIn(0f, 1f)
     return Color(
@@ -145,7 +153,7 @@ private fun blend(a: Color, b: Color, t: Float): Color {
 @Composable
 private fun rememberArtworkPalette(track: Track): ArtworkPalette {
     val context = LocalContext.current
-    val url = remember(track.thumbs) { thumbUrl(track.thumbs, 720) }
+    val url = remember(track.thumbs) { thumbUrlHigh(track.thumbs) }
     val fallback = ArtworkPalette(Color(0xFF34372A), Color(0xFF101109))
     var colors by remember { mutableStateOf(fallback) }
     LaunchedEffect(url, track.id) {
@@ -224,6 +232,24 @@ fun NowPlayingScreen(
     val isJellyfin = JellyfinStore.isJellyfin(track.id)
     val isLocalFile = LocalLibrary.isLocal(track.id)
     val isRemote = !isLocalFile && !isJellyfin && !downloaded
+    // YouTube Music does not mark most songs as video in its lists, so ask the
+    // video stream once per song and remember the answer.
+    var probedVideo by remember(track.id) { mutableStateOf(videoAvailableCache[track.id] == true) }
+    LaunchedEffect(track.id, isRemote) {
+        if (!isRemote) {
+            probedVideo = false
+            return@LaunchedEffect
+        }
+        val cached = videoAvailableCache[track.id]
+        if (cached != null) {
+            probedVideo = cached
+            return@LaunchedEffect
+        }
+        val ok = runCatching { CoreClient.io { videoHls(track.id) } }.isSuccess
+        videoAvailableCache[track.id] = ok
+        probedVideo = ok
+    }
+    val videoAvailable = isRemote && (track.video || track.musicVideo || probedVideo)
 
     // Like state is only available for remote YouTube tracks.
     var rating by remember(track.id) { mutableStateOf<Rating?>(null) }
@@ -278,8 +304,13 @@ fun NowPlayingScreen(
         else onCollapse()
     }
     LaunchedEffect(state.videoHeight) { if (state.videoHeight == 0) fullscreen = false }
+    val videoFullscreen = fullscreen && state.videoHeight > 0
+    LaunchedEffect(videoFullscreen) { VideoFullscreenState.active = videoFullscreen }
     DisposableEffect(Unit) {
-        onDispose { PandaTimelineState.bounds = null }
+        onDispose {
+            PandaTimelineState.bounds = null
+            VideoFullscreenState.active = false
+        }
     }
 
     val palette = rememberArtworkPalette(track)
@@ -292,7 +323,7 @@ fun NowPlayingScreen(
     val queueMorph = queueProgress.value
 
     val dynamicOn = remember { DynamicBackgroundPrefs.enabled(context) }
-    val artUrl = remember(track.thumbs) { thumbUrl(track.thumbs, 720) }
+    val artUrl = remember(track.thumbs) { thumbUrlHigh(track.thumbs) }
     val routes = rememberOutputRoutes()
     val activeDevice = routes.firstOrNull { it.kind != OutputKind.PHONE } ?: routes.firstOrNull()
     val deviceName = activeDevice?.name ?: "This phone"
@@ -343,7 +374,11 @@ fun NowPlayingScreen(
                     .clipToBounds()
             ) {
                 AsyncImage(
-                    model = artUrl,
+                    model = ImageRequest.Builder(context)
+                        .data(artUrl)
+                        .size(coil.size.Size.ORIGINAL)
+                        .crossfade(200)
+                        .build(),
                     contentDescription = "Album art",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -422,6 +457,11 @@ fun NowPlayingScreen(
                             onOpenArtist = onOpenArtist,
                             fullscreen = fullscreen,
                             onFullscreen = { fullscreen = true },
+                            videoAvailable = videoAvailable,
+                            onPlayVideo = {
+                                playback.toggleVideo()
+                                fullscreen = true
+                            },
                             trailing = actions
                         )
                     }
@@ -569,6 +609,8 @@ private fun PlayerTopContent(
     onOpenArtist: (String) -> Unit,
     fullscreen: Boolean,
     onFullscreen: () -> Unit,
+    videoAvailable: Boolean,
+    onPlayVideo: () -> Unit,
     trailing: @Composable () -> Unit
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
@@ -582,6 +624,33 @@ private fun PlayerTopContent(
             textAlign = TextAlign.Center,
             style = TextStyle(shadow = PlayerTextShadow)
         )
+        if (videoAvailable && state.videoHeight <= 0) {
+            Spacer(Modifier.height(6.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.40f))
+                        .clickable { onPlayVideo() }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Movie,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Video available",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
         if (state.videoHeight > 0 && !fullscreen) {
             Spacer(Modifier.height(8.dp))
             Box(

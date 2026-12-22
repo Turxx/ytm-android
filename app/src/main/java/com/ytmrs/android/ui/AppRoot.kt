@@ -207,7 +207,8 @@ fun AppRoot() {
 
     BackHandler(enabled = backStack.size > 1 && !nowPlaying, onBack = goBack)
 
-    val dynamicWall = playbackState.current?.takeIf { DynamicBackgroundPrefs.enabled(context) }
+    // Now Playing draws its own background, so skip this copy while it is open.
+    val dynamicWall = playbackState.current?.takeIf { !nowPlaying && DynamicBackgroundPrefs.enabled(context) }
 
     if (!onboardingDone) {
         val finishWelcome: () -> Unit = {
@@ -373,7 +374,7 @@ fun AppRoot() {
                 }
             )
         }
-        if (showPanda == true && companion != null) {
+        if (showPanda == true && companion != null && !VideoFullscreenState.active) {
             val onTab = current == Screen.Home || current == Screen.Search ||
                 current == Screen.Library || current == Screen.Settings
             val bottomReserved = (if (playbackState.current != null) 64.dp else 0.dp) +

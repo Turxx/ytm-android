@@ -1,6 +1,7 @@
 package com.ytmrs.android.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.content.Intent
 import android.os.Bundle
@@ -41,10 +42,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,8 +60,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,8 +92,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.ytmrs.android.CoreClient
+import com.ytmrs.android.RecentStore
+import com.ytmrs.android.downloads.DownloadedTrack
+import com.ytmrs.android.downloads.DownloadManager
 import com.ytmrs.android.jam.JamManager
-import com.ytmrs.android.playback.Autoplay
+import com.ytmrs.android.jellyfin.JellyfinStore
+import com.ytmrs.android.local.LocalLibrary
 import com.ytmrs.android.playback.PlaybackManager
 import com.ytmrs.core.SearchFilter
 import com.ytmrs.core.Track
@@ -103,48 +111,39 @@ import kotlinx.coroutines.withContext
  * a song request by voice or text.
  */
 @Composable
-fun CompanionBar(playback: PlaybackManager, modifier: Modifier = Modifier, companion: String = "prax") {
+fun CompanionBar(
+    playback: PlaybackManager,
+    modifier: Modifier = Modifier,
+    companion: String = "prax",
+    onClose: () -> Unit = {}
+) {
     val context = LocalContext.current
     val state = playback.state
     val track = state.current ?: return
     val scope = rememberCoroutineScope()
+    val downloads by DownloadManager.items.collectAsState()
+    val downloadProgress by DownloadManager.progress.collectAsState()
 
     var message by remember { mutableStateOf("Hey! Let's vibe to this one.") }
     var suggestions by remember { mutableStateOf<List<Track>>(emptyList()) }
-    var suggestionIndex by remember { mutableIntStateOf(0) }
     var loadingSuggestions by remember { mutableStateOf(true) }
+    var showPlaylistFor by remember { mutableStateOf<Track?>(null) }
     var listening by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
 
-    val greetings = remember {
-        listOf(
-            "Ooh, this one is a vibe!",
-            "Turn it up! I'm dancing.",
-            "Great pick! Let's go.",
-            "This beat is so good!"
-        )
-    }
-
-    // New song: greet, then find a fitting next song.
+    // New song: find three more songs from the same artist and show them only.
     LaunchedEffect(track.id) {
         suggestions = emptyList()
-        suggestionIndex = 0
         loadingSuggestions = true
         listening = false
-        message = greetings.random()
+        message = ""
         val found = runCatching {
-            withContext(Dispatchers.IO) {
-                Autoplay.recommend(context.applicationContext, track, state.queue)
-            }
+            sameArtistTracks(context.applicationContext, track, playback.state.queue)
         }.getOrDefault(emptyList())
         suggestions = found
         loadingSuggestions = false
-        if (found.isNotEmpty()) {
-            message = "This one is a vibe! Want ${found.first().title} next?"
-        } else {
-            message = "This one is a vibe! What should we play next? Ask me with the mic."
-        }
+        message = if (found.isEmpty()) "No more songs found. Ask me with the mic." else ""
     }
 
     // Search by voice or text and play the best match.
@@ -296,18 +295,6 @@ fun CompanionBar(playback: PlaybackManager, modifier: Modifier = Modifier, compa
         }
     }
 
-    val pick = suggestions.getOrNull(suggestionIndex)
-    val artistText = pick?.artists?.joinToString(", ") { it.name }.orEmpty()
-
-    val playNext: (Track) -> Unit = { song ->
-        if (JamManager.isGuest()) {
-            JamManager.requestAdd(song, next = true)
-            message = "Asked the host to add ${song.title} next."
-        } else {
-            playback.addToQueue(song, next = true)
-            message = "Added ${song.title} to play next!"
-        }
-    }
     val playNow: (Track) -> Unit = { song ->
         if (JamManager.isGuest()) {
             JamManager.requestAdd(song, next = true)
@@ -315,7 +302,22 @@ fun CompanionBar(playback: PlaybackManager, modifier: Modifier = Modifier, compa
         } else {
             playback.playNow(song)
             message = "Playing ${song.title}!"
-            suggestions = emptyList()
+        }
+        onClose()
+    }
+    val addToQueue: (Track) -> Unit = { song ->
+        if (JamManager.isGuest()) {
+            JamManager.requestAdd(song, next = false)
+            message = "Asked the host to add ${song.title}."
+        } else {
+            playback.addToQueue(song, next = false)
+            message = "Added ${song.title} to the queue."
+        }
+    }
+    val addToPlaylist: (Track) -> Unit = { song -> showPlaylistFor = song }
+    val downloadSong: (Track) -> Unit = { song ->
+        if (!LocalLibrary.isLocal(song.id) && !JellyfinStore.isJellyfin(song.id)) {
+            DownloadManager.download(context.applicationContext, song)
         }
     }
 
@@ -360,47 +362,87 @@ fun CompanionBar(playback: PlaybackManager, modifier: Modifier = Modifier, compa
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = message,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 13.sp,
-                        lineHeight = 17.sp
-                    )
-                    if (pick != null) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Next idea: ${pick.title}" +
-                                if (artistText.isNotBlank()) " · $artistText" else "",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Spacer(Modifier.width(6.dp))
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.size(28.dp)
                         ) {
-                            CompanionIconButton(
-                                icon = Icons.Rounded.QueueMusic,
-                                description = "Play next",
-                                onClick = { playNext(pick) }
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
-                            CompanionIconButton(
-                                icon = Icons.Rounded.PlayArrow,
-                                description = "Play now",
-                                onClick = { playNow(pick) }
-                            )
-                            if (suggestions.size > 1) {
-                                CompanionIconButton(
-                                    icon = Icons.Rounded.Shuffle,
-                                    description = "Another suggestion",
-                                    onClick = {
-                                        suggestionIndex = (suggestionIndex + 1) % suggestions.size
-                                        message = "How about ${suggestions[suggestionIndex].title}?"
-                                    }
+                        }
+                    }
+                    if (message.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = message,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+                    if (suggestions.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        suggestions.forEach { song ->
+                            val songArtist = song.artists.joinToString(", ") { it.name }
+                            Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                Text(
+                                    text = song.title,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                                if (songArtist.isNotBlank()) {
+                                    Text(
+                                        text = songArtist,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CompanionIconButton(
+                                        icon = Icons.Rounded.PlayArrow,
+                                        description = "Play ${song.title} now",
+                                        onClick = { playNow(song) }
+                                    )
+                                    CompanionIconButton(
+                                        icon = Icons.Rounded.QueueMusic,
+                                        description = "Add ${song.title} to queue",
+                                        onClick = { addToQueue(song) }
+                                    )
+                                    CompanionIconButton(
+                                        icon = Icons.Rounded.PlaylistAdd,
+                                        description = "Add ${song.title} to playlist",
+                                        onClick = { addToPlaylist(song) }
+                                    )
+                                    if (!LocalLibrary.isLocal(song.id) && !JellyfinStore.isJellyfin(song.id)) {
+                                        val songId = song.id.removePrefix(DownloadedTrack.PREFIX)
+                                        val isDownloaded = downloads.any { it.videoId == songId }
+                                        val isDownloading = downloadProgress.containsKey(songId)
+                                        CompanionIconButton(
+                                            icon = if (isDownloaded) Icons.Rounded.DownloadDone
+                                            else Icons.Rounded.Download,
+                                            description = when {
+                                                isDownloaded -> "${song.title} is downloaded"
+                                                isDownloading -> "Downloading ${song.title}"
+                                                else -> "Download ${song.title}"
+                                            },
+                                            onClick = {
+                                                if (!isDownloaded && !isDownloading) downloadSong(song)
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -453,6 +495,52 @@ fun CompanionBar(playback: PlaybackManager, modifier: Modifier = Modifier, compa
             }
         }
     }
+
+    val addTo = showPlaylistFor
+    if (addTo != null) {
+        AddToPlaylistDialog(track = addTo, onDismiss = { showPlaylistFor = null })
+    }
+}
+
+/** Up to three other songs whose artist list shares an artist with [current]. */
+private suspend fun sameArtistTracks(
+    context: Context,
+    current: Track,
+    queue: List<Track>
+): List<Track> {
+    val names = current.artists.map { it.name.trim() }.filter { it.isNotBlank() }
+    if (names.isEmpty()) return emptyList()
+    val out = LinkedHashMap<String, Track>()
+    fun nameMatch(a: String, b: String): Boolean {
+        if (a.equals(b, ignoreCase = true)) return true
+        if (a.length < 4 || b.length < 4) return false
+        return a.contains(b, ignoreCase = true) || b.contains(a, ignoreCase = true)
+    }
+    fun matches(t: Track): Boolean = t.artists.any { a ->
+        val an = a.name.trim()
+        an.isNotEmpty() && names.any { n -> nameMatch(an, n) }
+    }
+    fun add(t: Track) {
+        if (t.id != current.id && matches(t)) out.putIfAbsent(t.id, t)
+    }
+    queue.forEach(::add)
+    withContext(Dispatchers.IO) {
+        runCatching { RecentStore.load(context) }.getOrDefault(emptyList())
+    }.forEach(::add)
+    LocalLibrary.tracks.map { LocalLibrary.toTrack(it) }.forEach(::add)
+    if (out.size < 3) {
+        val found = runCatching {
+            CoreClient.io { search("${names.first()} songs", SearchFilter.SONGS) }.tracks
+        }.getOrDefault(emptyList())
+        found.forEach(::add)
+    }
+    if (out.size < 3) {
+        val found = runCatching {
+            CoreClient.io { search(names.first(), SearchFilter.SONGS) }.tracks
+        }.getOrDefault(emptyList())
+        found.forEach(::add)
+    }
+    return out.values.take(3)
 }
 
 @Composable

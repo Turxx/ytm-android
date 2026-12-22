@@ -125,6 +125,23 @@ fun thumbUrl(thumbs: List<Thumb>, minPx: Int = 240): String? {
         ?: thumbs.maxByOrNull { side(it) })?.url
 }
 
+private val THUMB_WH = Regex("""=w\d+-h\d+""")
+private val THUMB_S = Regex("""=s\d+""")
+
+/**
+ * Largest thumbnail on the list, upgraded to 1080 px. YouTube Music lists
+ * only 60 and 120 px sizes for songs, but the same image URL also serves a
+ * bigger size when its size suffix is changed.
+ */
+fun thumbUrlHigh(thumbs: List<Thumb>): String? {
+    val base = thumbUrl(thumbs, Int.MAX_VALUE) ?: return null
+    return when {
+        THUMB_WH.containsMatchIn(base) -> THUMB_WH.replace(base, "=w1080-h1080")
+        THUMB_S.containsMatchIn(base) -> THUMB_S.replace(base, "=s1080")
+        else -> base
+    }
+}
+
 @Composable
 fun ThumbImage(
     thumbs: List<Thumb>,

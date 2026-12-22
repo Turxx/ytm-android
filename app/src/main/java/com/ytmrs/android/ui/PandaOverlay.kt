@@ -408,58 +408,7 @@ fun PandaOverlay(
                 if (pandaState == PandaState.WAVING) pandaState = baseState()
             }
 
-            suspend fun loadPicks(): Pair<String, List<Track>> {
-                val st = playback.state
-                val cur = st.current
-                val currentId = cur?.id
-                val artists = cur?.artists?.map { it.name.trim() }?.filter { it.isNotBlank() }.orEmpty()
-                val local = LocalLibrary.tracks.map { LocalLibrary.toTrack(it) }
-                val recent = withContext(Dispatchers.IO) { RecentStore.load(context) }
-                val queue = st.queue
-                val title = when {
-                    artists.isNotEmpty() -> "More from ${artists.joinToString(", ")}"
-                    else -> "What should I play next?"
-                }
-                if (artists.isEmpty()) {
-                    val fallback = (recent + queue + local)
-                        .distinctBy { it.id }
-                        .filter { it.id != currentId }
-                        .shuffled()
-                        .take(3)
-                    return title to fallback
-                }
-                fun byArtist(t: Track): Boolean {
-                    if (t.id == currentId) return false
-                    return t.artists.any { a -> artists.any { n -> a.name.trim().equals(n, ignoreCase = true) } }
-                }
-                val pool = (queue + recent + local)
-                    .distinctBy { it.id }
-                    .filter { t -> byArtist(t) }
-                    .shuffled()
-                    .toMutableList()
-                if (pool.size < 3) {
-                    // Ask the music source for more songs by the same artist.
-                    val primary = artists.first()
-                    val found = runCatching {
-                        withContext(Dispatchers.IO) {
-                            CoreClient.io { search(primary, SearchFilter.SONGS) }.tracks
-                        }
-                    }.getOrDefault(emptyList())
-                    pool.addAll(found.filter { t -> byArtist(t) && pool.none { it.id == t.id } })
-                }
-                if (pool.size < 3) {
-                    // Fill the rest with the next song in the queue, then history/library.
-                    val next = queue.getOrNull(st.index + 1)
-                    if (next != null && next.id != currentId && pool.none { it.id == next.id }) pool.add(next)
-                    for (t in (recent + local)) {
-                        if (pool.size >= 3) break
-                        if (t.id != currentId && pool.none { it.id == t.id }) pool.add(t)
-                    }
-                }
-                return title to pool.distinctBy { it.id }.take(3)
-            }
-
-            suspend fun maybeAsk(force: Boolean = false) {
+            suspend fun maybeAsk() {
                 pandaState = PandaState.ASKING
                 val pending = CompletableDeferred<Unit>()
                 askDeferred = pending
@@ -539,32 +488,29 @@ fun PandaOverlay(
                     PandaState.STANDING -> {
                         pandaState = if (onTimeline) PandaState.STANDING else PandaState.CLINGING
                     }
-                    PandaState.ASKING -> maybeAsk(force = true)
+                    PandaState.ASKING -> maybeAsk()
                 }
             }
 
             var nextWalkAt = 0L
             var wasPlaying = false
-            var idleAsked = false
             while (isActive) {
                 val ps = playback.state
                 val playing = ps.playing
                 val nowMs = System.currentTimeMillis()
                 if (playing && !wasPlaying) {
                     nextWalkAt = nowMs + Random.nextLong(WALK_MIN_MS, WALK_MAX_MS)
-                    idleAsked = false
                 }
                 wasPlaying = playing
                 val waitMs = if (playing) (nextWalkAt - nowMs).coerceAtLeast(50L) else 1500L
                 val event = withTimeoutOrNull(waitMs) { events.receive() }
                 when (event) {
                     is PandaEvent.SongEnded -> {
-                        // Wave once, then ask what to play next after every song.
+                        // Wave once. Suggestions open only when the user taps the panda.
                         waveOnce()
-                        maybeAsk(force = true)
                     }
                     is PandaEvent.Debug -> handleDebug(event.state)
-                    PandaEvent.DebugAsk, PandaEvent.TapAsk -> maybeAsk(force = true)
+                    PandaEvent.DebugAsk, PandaEvent.TapAsk -> maybeAsk()
                     null -> {
                         val nowAfter = System.currentTimeMillis()
                         if (playing && nowAfter >= nextWalkAt) {
@@ -572,11 +518,6 @@ fun PandaOverlay(
                             if (speech == null && userPos == null) {
                                 if (onTimeline) walkTimeline() else walkEdge()
                             }
-                        } else if (!playing && playback.state.current == null &&
-                            speech == null && askDeferred == null && !idleAsked
-                        ) {
-                            idleAsked = true
-                            maybeAsk(force = true)
                         }
                     }
                 }
@@ -678,7 +619,11 @@ fun PandaOverlay(
             ) {
                 Box(Modifier.padding(12.dp)) {
                     if (playback.state.current != null) {
-                        CompanionBar(playback = playback, companion = "panda")
+                        CompanionBar(
+                            playback = playback,
+                            companion = "panda",
+                            onClose = { askDeferred?.complete(Unit) }
+                        )
                     } else {
                         Text(
                             text = "Play a song first. Then I can suggest the next one.",
@@ -699,7 +644,7 @@ fun PandaOverlay(
 }
 
 @Composable
-private fun AddToPlaylistDialog(track: Track, onDismiss: () -> Unit) {
+internal fun AddToPlaylistDialog(track: Track, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val playlists = remember { ImportedPlaylists.load(context) }
     var name by remember { mutableStateOf("") }
