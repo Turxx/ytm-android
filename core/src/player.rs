@@ -110,11 +110,45 @@ fn not_available(e: &anyhow::Error) -> bool {
         .is_some_and(|r| matches!(r.status.as_str(), "ERROR" | "UNPLAYABLE"))
 }
 
-/// Resolves a playable audio stream for `video_id`, signed out.
+/// Resolves a playable audio stream for `video_id` in the best quality the
+/// account can get.
 ///
-/// Tries visionOS (Opus itag 251, else AAC 140/139). If visionOS refuses the
-/// song (unavailable, Made for Kids), tries the iOS Producer client (AAC).
+/// Signed-in listeners also ask with their account at the same time: YouTube
+/// Music Premium offers higher bitrate formats (Opus or AAC 256 kbps) there.
+/// When both answers carry a stream, the one with the higher bitrate wins.
 pub async fn resolve_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
+    if !api.signed_in() {
+        return resolve_audio_anonymous(api, video_id).await;
+    }
+    let signed = async {
+        let resp = player_signed(api, video_id, &VISIONOS).await.ok()?;
+        stream_from_response(&resp, &VISIONOS, Want::Play).ok()
+    };
+    let (signed, anonymous) = tokio::join!(signed, resolve_audio_anonymous(api, video_id));
+    match (signed, anonymous) {
+        (Some(s), Ok(a)) => {
+            let sb = s.bitrate.unwrap_or(0);
+            let ab = a.bitrate.unwrap_or(0);
+            if sb > ab {
+                crate::log(&format!(
+                    "{video_id}: signed audio itag {} ({} bps) beats anonymous itag {} ({} bps)",
+                    s.itag, sb, a.itag, ab
+                ));
+                Ok(s)
+            } else {
+                Ok(a)
+            }
+        }
+        (Some(s), Err(_)) => Ok(s),
+        (None, a) => a,
+    }
+}
+
+/// Anonymous audio resolution: visionOS first, then the other clients.
+///
+/// Tries visionOS (the best Opus or AAC format it lists). If visionOS refuses
+/// the song (unavailable, Made for Kids), tries the iOS Producer client (AAC).
+async fn resolve_audio_anonymous(api: &Api, video_id: &str) -> Result<StreamInfo> {
     let vd = api.visitor_data(false).await;
     match visionos_stream(api, video_id, &vd, Want::Play).await {
         Ok(s) => Ok(s),
@@ -209,10 +243,8 @@ pub async fn resolve_video(api: &Api, video_id: &str, max_height: u32) -> Result
     let audio_url = if is_muxed {
         None
     } else {
-        // Best audio for the video: Opus (251) first, then AAC (140), then HE-AAC (139).
-        let audio = audio_format(adaptive, 251)
-            .or_else(|| audio_format(adaptive, 140))
-            .or_else(|| audio_format(adaptive, 139));
+        // Best audio for the video: the highest bitrate format in the original track.
+        let audio = best_audio_format(adaptive, Want::Play);
         Some(
             audio.and_then(|a| a["url"].as_str())
                 .ok_or_else(|| anyhow!("video has no audio stream to pair with"))?
@@ -371,33 +403,106 @@ fn stream_from_response(
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    // Opus in WebM (251) when it's wanted; AAC-LC in MP4 (140), HE-AAC (139).
-    let itags: &[u64] = if want == Want::Aac {
-        &[140, 139]
-    } else {
-        &[251, 140, 139]
-    };
-    itags
-        .iter()
-        .find_map(|itag| {
-            let f = audio_format(formats, *itag)?;
-            let url = f["url"].as_str()?.to_owned();
-            Some(StreamInfo {
-                url,
-                user_agent: client.ua.to_owned(),
-                size: f["contentLength"].as_str()?.parse().ok().unwrap_or(0),
-                duration_ms: f["approxDurationMs"]
-                    .as_str()
-                    .and_then(|d| d.parse().ok())
-                    .unwrap_or(0),
-                loudness_db: loudness(resp, f),
-                opus: *itag == 251,
-                itag: *itag as u32,
-                bitrate: bitrate(f),
-                hls: false,
-            })
+    let f = best_audio_format(formats, want)
+        .ok_or_else(|| anyhow!("no audio stream in {} player response", client.name))?;
+    let url = f["url"].as_str().unwrap_or("").to_owned();
+    let opus = f["mimeType"]
+        .as_str()
+        .is_some_and(|m| m.contains("opus"));
+    Ok(StreamInfo {
+        url,
+        user_agent: client.ua.to_owned(),
+        size: f["contentLength"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0),
+        duration_ms: f["approxDurationMs"]
+            .as_str()
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(0),
+        loudness_db: loudness(resp, f),
+        opus,
+        itag: f["itag"].as_u64().unwrap_or(0) as u32,
+        bitrate: bitrate(f),
+        hls: false,
+    })
+}
+
+/// A format's bitrate in bps: the average or peak one from YouTube, or
+/// worked out from the content length and duration when both are missing.
+fn audio_bps(f: &Value) -> u64 {
+    bitrate(f)
+        .or_else(|| {
+            let len: u64 = f["contentLength"].as_str()?.parse().ok()?;
+            let dur: u64 = f["approxDurationMs"].as_str()?.parse().ok()?;
+            (dur > 0 && len > 0).then(|| len * 8 * 1000 / dur)
         })
-        .ok_or_else(|| anyhow!("no audio stream in {} player response", client.name))
+        .unwrap_or(0)
+}
+
+/// Tie-break order when YouTube gives no bitrates: the best itags first.
+fn audio_itag_rank(itag: u64) -> u8 {
+    match itag {
+        774 => 7,
+        251 => 6,
+        141 => 5,
+        140 => 4,
+        250 => 3,
+        139 => 2,
+        249 => 1,
+        _ => 0,
+    }
+}
+
+/// The best audio format for `want`: the highest bitrate in the wanted codecs
+/// from the original audio track (else the default track). Opus wins a tie
+/// with AAC. This gives signed-out listeners the best format YouTube lists
+/// (Opus 251) and signed-in Premium listeners the 256 kbps formats (774/141)
+/// when the account response has them.
+fn best_audio_format(formats: &[Value], want: Want) -> Option<&Value> {
+    let is_wanted = |f: &Value| {
+        let mime = f["mimeType"].as_str().unwrap_or("");
+        if !mime.starts_with("audio/") || f["url"].as_str().is_none() {
+            return false;
+        }
+        match want {
+            Want::Aac => mime.contains("mp4a"),
+            Want::Play => mime.contains("opus") || mime.contains("mp4a"),
+        }
+    };
+    let all: Vec<&Value> = formats.iter().filter(|f| is_wanted(f)).collect();
+    if all.is_empty() {
+        return None;
+    }
+    // A dubbed video lists each format for every language: stay on the
+    // original track when YouTube marks it, else the default one.
+    let track_id = all
+        .iter()
+        .find(|f| f["xtags"].as_str().is_some_and(is_original))
+        .and_then(|f| f["audioTrack"]["id"].as_str())
+        .or_else(|| {
+            all.iter()
+                .find(|f| f["audioTrack"]["audioIsDefault"] == true)
+                .and_then(|f| f["audioTrack"]["id"].as_str())
+        });
+    let matching: Vec<&Value> = match track_id {
+        Some(id) => {
+            let m: Vec<&Value> = all
+                .iter()
+                .copied()
+                .filter(|f| f["audioTrack"]["id"].as_str() == Some(id))
+                .collect();
+            if m.is_empty() { all.clone() } else { m }
+        }
+        None => all.clone(),
+    };
+    matching.into_iter().max_by_key(|f| {
+        let is_opus = f["mimeType"]
+            .as_str()
+            .is_some_and(|m| m.contains("opus"));
+        let itag = f["itag"].as_u64().unwrap_or(0);
+        (audio_bps(f), is_opus, audio_itag_rank(itag), itag)
+    })
 }
 
 async fn player(
@@ -648,6 +753,49 @@ mod tests {
                 &json!({})
             ),
             Some(2.0)
+        );
+    }
+
+    #[test]
+    fn pick_best_audio_takes_the_highest_bitrate() {
+        let resp = json!({
+            "streamingData": {"adaptiveFormats": [
+                {"itag": 139, "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "url": "https://a/139", "bitrate": 50000},
+                {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "https://a/140", "bitrate": 130000},
+                {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "url": "https://a/251", "bitrate": 160000}
+            ]}
+        });
+        let formats = resp["streamingData"]["adaptiveFormats"].as_array().unwrap();
+        assert_eq!(
+            best_audio_format(formats, Want::Play).unwrap()["url"],
+            "https://a/251"
+        );
+        assert_eq!(
+            best_audio_format(formats, Want::Aac).unwrap()["url"],
+            "https://a/140"
+        );
+        // Signed-in Premium adds 256 kbps formats: the best one wins.
+        let premium = json!([
+            {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "url": "https://a/251", "bitrate": 160000},
+            {"itag": 141, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "https://a/141", "bitrate": 260000},
+            {"itag": 774, "mimeType": "audio/webm; codecs=\"opus\"", "url": "https://a/774", "bitrate": 270000}
+        ]);
+        assert_eq!(
+            best_audio_format(premium.as_array().unwrap(), Want::Play).unwrap()["url"],
+            "https://a/774"
+        );
+        // The original track wins over a dubbed one even at a lower bitrate.
+        let (dub, original) = (
+            "Cg8KBWFjb250EgZkdWJiZWQKCgoEbGFuZxICYXI",
+            "ChEKBWFjb250EghvcmlnaW5hbAoNCgRsYW5nEgVlbi1VUw",
+        );
+        let dubbed = json!([
+            {"itag": 141, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "https://a/dub", "bitrate": 260000, "xtags": dub, "audioTrack": {"id": "hi.1", "audioIsDefault": true}},
+            {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "url": "https://a/orig", "bitrate": 160000, "xtags": original, "audioTrack": {"id": "en.2", "audioIsDefault": false}}
+        ]);
+        assert_eq!(
+            best_audio_format(dubbed.as_array().unwrap(), Want::Play).unwrap()["url"],
+            "https://a/orig"
         );
     }
 

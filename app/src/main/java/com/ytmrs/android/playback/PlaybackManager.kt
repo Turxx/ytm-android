@@ -778,15 +778,16 @@ class PlaybackManager private constructor(app: Context) {
     }
 
     /**
-     * Resolve HLS first. This network uses two internet lines, and Google binds
-     * each file URL to one line's IP. File requests on the other line stop at
-     * 1 MiB with HTTP 403. HLS is not cut off and gives about the same bitrate.
+     * Resolve the best audio first: the file stream carries the highest
+     * bitrate format (Opus 251, or 256 kbps for signed-in Premium), while the
+     * HLS audio is AAC 128 kbps. On a network where a file request stops at
+     * 1 MiB, onError falls back to HLS and keeps the playhead.
      */
     private suspend fun resolvePlayableStream(id: String): StreamInfo {
         return try {
-            CoreClient.io { streamHls(id) }
-        } catch (_: Exception) {
             CoreClient.io { stream(id) }
+        } catch (_: Exception) {
+            CoreClient.io { streamHls(id) }
         }
     }
 
