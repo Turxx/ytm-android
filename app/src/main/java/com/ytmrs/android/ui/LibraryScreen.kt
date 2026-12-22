@@ -1327,7 +1327,7 @@ private fun SignedOutPanel(busy: Boolean, onSignIn: () -> Unit, onPasteCookies: 
 }
 
 @Composable
-private fun CookieDialog(onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
+fun CookieDialog(onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(

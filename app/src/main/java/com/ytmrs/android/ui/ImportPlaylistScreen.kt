@@ -64,7 +64,9 @@ import kotlinx.coroutines.launch
 @Composable
 fun ImportPlaylistScreen(
     playback: PlaybackManager,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    initialSpotifyPlaylist: SpotifyPlaylist? = null,
+    onPlaylistSaved: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -97,6 +99,7 @@ fun ImportPlaylistScreen(
     var spotifyProgress by remember { mutableStateOf("") }
     var spotifyError by remember { mutableStateOf<String?>(null) }
     var loggedIn by remember { mutableStateOf(SpotifyAuth.isLoggedIn(context)) }
+    var clientId by remember { mutableStateOf(SpotifyAuth.clientId(context)) }
     var loginBusy by remember { mutableStateOf(false) }
     var spotifyMessage by remember { mutableStateOf<String?>(null) }
     var spotifyPlaylists by remember { mutableStateOf<List<SpotifyPlaylist>>(emptyList()) }
@@ -225,6 +228,12 @@ fun ImportPlaylistScreen(
         csvText = ""
         pasteText = ""
         savedMessage = "Saved $count songs. Find them in Library > Songs from Spotify."
+        onPlaylistSaved?.invoke()
+    }
+
+    LaunchedEffect(initialSpotifyPlaylist?.id) {
+        val p = initialSpotifyPlaylist ?: return@LaunchedEffect
+        importSpotifyPlaylist(p)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -317,6 +326,24 @@ fun ImportPlaylistScreen(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
+                    if (!loggedIn) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Make a free app at developer.spotify.com with redirect URI http://127.0.0.1:8765/callback, then paste its Client ID here.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = clientId,
+                            onValueChange = { clientId = it.trim() },
+                            label = { Text("Spotify Client ID") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
                     Row(
                         modifier = Modifier.padding(top = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -328,6 +355,7 @@ fun ImportPlaylistScreen(
                                     loggedIn = false
                                     spotifyPlaylists = emptyList()
                                 } else {
+                                    SpotifyAuth.setClientId(context, clientId)
                                     loginBusy = true
                                     spotifyMessage = null
                                     scope.launch {

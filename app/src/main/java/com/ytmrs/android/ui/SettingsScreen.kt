@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +67,7 @@ import com.ytmrs.android.lyrics.LyricsCoordinator
 import com.ytmrs.android.lyrics.LyricsProvider
 import com.ytmrs.android.lyrics.LyricsStatus
 import com.ytmrs.android.playback.AutoplayPrefs
+import com.ytmrs.android.jellyfin.JellyfinStore
 import com.ytmrs.android.playback.PlaybackManager
 import com.ytmrs.android.storage.AppStorage
 import kotlinx.coroutines.launch
@@ -85,13 +87,14 @@ private object SettingsRoute {
 
 /** Settings tab: a flat list of pages, each opened with its own back arrow. */
 @Composable
-fun SettingsScreen(homeVm: HomeViewModel) {
+fun SettingsScreen(homeVm: HomeViewModel, onOpenJellyfin: () -> Unit = {}) {
     val nav = rememberNavController()
     NavHost(navController = nav, startDestination = SettingsRoute.MAIN) {
         composable(SettingsRoute.MAIN) {
             SettingsMain(
                 homeVm = homeVm,
-                onOpen = { route -> nav.navigate(route) }
+                onOpen = { route -> nav.navigate(route) },
+                onOpenJellyfin = onOpenJellyfin
             )
         }
         composable(SettingsRoute.PLAYBACK) {
@@ -133,7 +136,7 @@ fun SettingsScreen(homeVm: HomeViewModel) {
 // ------------------------------------------------------------------ main screen
 
 @Composable
-private fun SettingsMain(homeVm: HomeViewModel, onOpen: (String) -> Unit) {
+private fun SettingsMain(homeVm: HomeViewModel, onOpen: (String) -> Unit, onOpenJellyfin: () -> Unit) {
     val context = LocalContext.current
     val playback = remember { PlaybackManager.get(context) }
     val playbackState = playback.state
@@ -145,6 +148,7 @@ private fun SettingsMain(homeVm: HomeViewModel, onOpen: (String) -> Unit) {
     val fullBg by LyricsCoordinator.fullBackground.collectAsState()
     val backgroundAllowed = rememberBackgroundAllowed()
     var cacheBytes by remember { mutableLongStateOf(AppStorage.cacheBytes(context)) }
+    var jellyfinOn by remember { mutableStateOf(JellyfinStore.isLoggedIn(context)) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -152,6 +156,7 @@ private fun SettingsMain(homeVm: HomeViewModel, onOpen: (String) -> Unit) {
                 cacheBytes = AppStorage.cacheBytes(context)
                 dynamicOn.value = DynamicBackgroundPrefs.enabled(context)
                 autoplayWindow = AutoplayPrefs.window(context)
+                jellyfinOn = JellyfinStore.isLoggedIn(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -172,11 +177,15 @@ private fun SettingsMain(homeVm: HomeViewModel, onOpen: (String) -> Unit) {
             "${fullBg.label} background · Lock screen ${if (autoLock) "on" else "off"}",
         appearanceSummary = "Dynamic background ${if (dynamicOn.value) "on" else "off"}",
         homeSummary = "Home region: ${homeVm.region.label} · Import playlists",
+        jellyfinSummary = if (jellyfinOn) {
+            "Signed in · ${JellyfinStore.serverUrl(context).ifBlank { "your server" }}"
+        } else "Not signed in · Tap to connect your server",
         aboutSummary = "Version ${BuildConfig.VERSION_NAME} · Cache ${AppStorage.formatBytes(cacheBytes)}",
         onPlayback = { onOpen(SettingsRoute.PLAYBACK) },
         onLyrics = { onOpen(SettingsRoute.LYRICS) },
         onAppearance = { onOpen(SettingsRoute.APPEARANCE) },
         onHomeImport = { onOpen(SettingsRoute.HOME_IMPORT) },
+        onJellyfin = onOpenJellyfin,
         onAbout = { onOpen(SettingsRoute.ABOUT) }
     )
 }
@@ -187,11 +196,13 @@ private fun SettingsMainContent(
     lyricsSummary: String,
     appearanceSummary: String,
     homeSummary: String,
+    jellyfinSummary: String,
     aboutSummary: String,
     onPlayback: () -> Unit,
     onLyrics: () -> Unit,
     onAppearance: () -> Unit,
     onHomeImport: () -> Unit,
+    onJellyfin: () -> Unit,
     onAbout: () -> Unit
 ) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -233,6 +244,13 @@ private fun SettingsMainContent(
             )
             RowDivider()
             NavigationRow(
+                icon = Icons.Rounded.Cloud,
+                title = "Jellyfin",
+                summary = jellyfinSummary,
+                onClick = onJellyfin
+            )
+            RowDivider()
+            NavigationRow(
                 icon = Icons.Rounded.Info,
                 title = "About",
                 summary = aboutSummary,
@@ -261,11 +279,13 @@ private fun SettingsMainPreview() {
             lyricsSummary = "Translation on (English) · Dynamic background · Lock screen on",
             appearanceSummary = "Dynamic background on",
             homeSummary = "Home region: Tamil Nadu · Import playlists",
+            jellyfinSummary = "Not signed in · Tap to connect your server",
             aboutSummary = "Version ${BuildConfig.VERSION_NAME} · Cache 12.4 MB",
             onPlayback = {},
             onLyrics = {},
             onAppearance = {},
             onHomeImport = {},
+            onJellyfin = {},
             onAbout = {}
         )
     }

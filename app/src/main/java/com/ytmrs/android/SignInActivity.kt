@@ -112,7 +112,11 @@ private fun createSignInWebView(
         setSupportZoom(true)
         builtInZoomControls = true
         displayZoomControls = false
-        userAgentString = DESKTOP_UA
+        javaScriptCanOpenWindowsAutomatically = true
+        setSupportMultipleWindows(false)
+        // The default WebView agent with the "; wv" part removed looks like
+        // Chrome mobile to Google and avoids the embedded-browser block.
+        userAgentString = android.webkit.WebSettings.getDefaultUserAgent(context).replace("; wv", "")
     }
     CookieManager.getInstance().apply {
         setAcceptCookie(true)

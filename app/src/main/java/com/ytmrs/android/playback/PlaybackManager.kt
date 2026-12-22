@@ -10,10 +10,12 @@ import androidx.compose.runtime.setValue
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -27,6 +29,7 @@ import com.ytmrs.android.PandaSignals
 import com.ytmrs.android.downloads.DownloadManager
 import java.io.File
 import com.ytmrs.android.jam.JamManager
+import com.ytmrs.android.jellyfin.JellyfinStore
 import com.ytmrs.android.local.HistoryStore
 import com.ytmrs.android.local.LocalLibrary
 import com.ytmrs.android.lyrics.LyricsCoordinator
@@ -43,6 +46,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class RepeatMode { OFF, ALL, ONE }
+
+/** Counts user or headset/notification skips, so the UI can play the skip animation. */
+data class SkipSignal(val next: Int = 0, val prev: Int = 0)
 
 /** What the player UI shows. Updated on the main thread only. */
 data class PlaybackState(
@@ -65,7 +71,13 @@ data class PlaybackState(
     /** Video mode is on for remote songs. */
     val videoMode: Boolean = false,
     /** Video picture height when the video is showing; 0 when only audio plays. */
-    val videoHeight: Int = 0
+    val videoHeight: Int = 0,
+    /** Where the queue started, for "Playing from ...". */
+    val source: String = "Your queue",
+    /** Real audio format from the current stream, for the output sheet. */
+    val audioInfo: String = "",
+    /** Skip counters for the next/previous animation. */
+    val skipSignal: SkipSignal = SkipSignal()
 ) {
     val current: Track? get() = queue.getOrNull(index)
 }
@@ -133,6 +145,10 @@ class PlaybackManager private constructor(app: Context) {
     private var currentHls = false
     /** Time of the last panda song-end signal, to avoid double waves. */
     private var lastPandaEndAt = 0L
+    /** Label for "Playing from ...". */
+    private var queueSource = "Your queue"
+    /** Human readable audio format of the current stream. */
+    private var audioLabel = ""
 
     private fun emitPandaSongEnded(queueEnded: Boolean) {
         val now = System.currentTimeMillis()
@@ -180,6 +196,22 @@ class PlaybackManager private constructor(app: Context) {
                 }
             }
 
+            override fun onTracksChanged(tracks: Tracks) {
+                var fmt: Format? = null
+                for (group in tracks.groups) {
+                    if (group.type != C.TRACK_TYPE_AUDIO) continue
+                    for (i in 0 until group.length) {
+                        if (group.isTrackSelected(i)) {
+                            fmt = group.getTrackFormat(i)
+                            break
+                        }
+                    }
+                    if (fmt != null) break
+                }
+                audioLabel = if (fmt == null) "" else audioFormatLabel(fmt)
+                publish()
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 onError(error)
             }
@@ -210,8 +242,9 @@ class PlaybackManager private constructor(app: Context) {
     }
 
     /** Play [tracks] from [startIndex], replacing the queue. */
-    fun play(tracks: List<Track>, startIndex: Int) {
+    fun play(tracks: List<Track>, startIndex: Int, source: String = "") {
         if (tracks.isEmpty()) return
+        queueSource = source.ifBlank { "Your queue" }
         val start = startIndex.coerceIn(0, tracks.lastIndex)
         autoplayJob?.cancel()
         autoStartIndex = -1
@@ -264,12 +297,16 @@ class PlaybackManager private constructor(app: Context) {
     fun skipNext() {
         if (JamManager.onGuestCommand("skip")) return
         markSkipped()
+        val sig = state.skipSignal
+        state = state.copy(skipSignal = sig.copy(next = sig.next + 1))
         advance(auto = false)
     }
 
     fun skipPrevious() {
         if (JamManager.onGuestCommand("prev")) return
         if (playQueue.isEmpty()) return
+        val sig = state.skipSignal
+        state = state.copy(skipSignal = sig.copy(prev = sig.prev + 1))
         if (player.currentPosition > 3_000) {
             seekTo(0)
             return
@@ -382,6 +419,31 @@ class PlaybackManager private constructor(app: Context) {
         }
     }
 
+    /** Reorder the queue with drag and drop, keeping the current song playing. */
+    fun moveQueueItem(from: Int, to: Int) {
+        if (from !in playQueue.indices || to !in playQueue.indices || from == to) return
+        val current = playQueue.getOrNull(index)
+        val moved = playQueue[from]
+        val list = playQueue.toMutableList()
+        list.removeAt(from)
+        list.add(to, moved)
+        playQueue = list
+        val base = baseQueue.toMutableList()
+        val atBase = base.indexOfFirst { it.id == moved.id }
+        if (atBase >= 0) {
+            base.removeAt(atBase)
+            base.add(to.coerceIn(0, base.size), moved)
+            baseQueue = base
+        }
+        val currentIndex = playQueue.indexOfFirst { it.id == current?.id }
+        if (currentIndex >= 0) index = currentIndex
+        if (autoStartIndex >= 0) {
+            autoStartIndex = playQueue.indexOfFirst { it.id == baseQueue.getOrNull(autoStartIndex)?.id }
+        }
+        state = state.copy(queue = playQueue, index = index)
+        persist()
+    }
+
     fun clearQueue() {
         generation++
         resolveJob?.cancel()
@@ -459,6 +521,7 @@ class PlaybackManager private constructor(app: Context) {
         if (tracks.isEmpty()) return
         autoplayJob?.cancel()
         autoStartIndex = -1
+        queueSource = "Listen Together"
         baseQueue = tracks
         playQueue = tracks
         index = startIndex.coerceIn(0, tracks.lastIndex)
@@ -519,6 +582,7 @@ class PlaybackManager private constructor(app: Context) {
         resolveJob?.cancel()
         hlsTried = false
         videoHlsTried = false
+        audioLabel = ""
         player.stop()
         state = state.copy(
             queue = playQueue,
@@ -539,6 +603,10 @@ class PlaybackManager private constructor(app: Context) {
             try {
                 if (LocalLibrary.isLocal(track.id)) {
                     if (gen == generation) playLocal(track)
+                    return@launch
+                }
+                if (JellyfinStore.isJellyfin(track.id)) {
+                    if (gen == generation) playJellyfin(track)
                     return@launch
                 }
                 if (DownloadManager.isDownloaded(context, track.id)) {
@@ -646,7 +714,7 @@ class PlaybackManager private constructor(app: Context) {
     /** Turn video on or off for the current remote song, keeping the playhead. */
     fun toggleVideo() {
         val track = playQueue.getOrNull(index) ?: return
-        if (LocalLibrary.isLocal(track.id) || DownloadManager.isDownloaded(context, track.id)) return
+        if (LocalLibrary.isLocal(track.id) || JellyfinStore.isJellyfin(track.id) || DownloadManager.isDownloaded(context, track.id)) return
         videoMode = !videoMode
         state = state.copy(videoMode = videoMode)
         if (player.mediaItemCount > 0) {
@@ -660,7 +728,7 @@ class PlaybackManager private constructor(app: Context) {
     fun reapplyVideoQuality() {
         if (!videoMode) return
         val track = playQueue.getOrNull(index) ?: return
-        if (LocalLibrary.isLocal(track.id) || DownloadManager.isDownloaded(context, track.id)) return
+        if (LocalLibrary.isLocal(track.id) || JellyfinStore.isJellyfin(track.id) || DownloadManager.isDownloaded(context, track.id)) return
         if (player.mediaItemCount > 0) {
             resumeMs = player.currentPosition.coerceAtLeast(0L)
             resumeTrackId = track.id
@@ -688,7 +756,7 @@ class PlaybackManager private constructor(app: Context) {
             repeat == RepeatMode.ALL && playQueue.isNotEmpty() -> playQueue[0]
             else -> null
         } ?: return
-        if (LocalLibrary.isLocal(next.id) || DownloadManager.isDownloaded(context, next.id)) return
+        if (LocalLibrary.isLocal(next.id) || JellyfinStore.isJellyfin(next.id) || DownloadManager.isDownloaded(context, next.id)) return
         prefetchJob?.cancel()
         if (videoMode) {
             if (videoHlsCache[next.id] != null) return
@@ -906,6 +974,65 @@ class PlaybackManager private constructor(app: Context) {
         prefetchNext()
     }
 
+    /** Play a song from a Jellyfin server with the same player and queue. */
+    private fun playJellyfin(track: Track) {
+        currentHls = false
+        val itemId = JellyfinStore.itemId(track.id)
+        val url = JellyfinStore.streamUrl(context, itemId)
+        if (url == null) {
+            state = state.copy(
+                loading = false,
+                buffering = false,
+                playing = false,
+                error = "Connect to your Jellyfin server in Settings"
+            )
+            return
+        }
+        val artwork = track.thumbs.firstOrNull()?.url
+        val item = MediaItem.Builder()
+            .setUri(Uri.parse(url))
+            .setMediaId(track.id)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artists.joinToString(", ") { it.name })
+                    .setArtworkUri(artwork?.let(Uri::parse))
+                    .build()
+            )
+            .build()
+        videoMode = false
+        videoHeight = 0
+        state = state.copy(
+            loading = false,
+            buffering = true,
+            playing = false,
+            durationMs = (track.duration?.toLong() ?: 0L) * 1000,
+            error = null,
+            videoMode = false,
+            videoHeight = 0
+        )
+        val http = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
+        player.setMediaSource(ProgressiveMediaSource.Factory(http).createMediaSource(item))
+        player.prepare()
+        val resumeAt = if (resumeTrackId == track.id) resumeMs else 0L
+        resumeMs = 0L
+        resumeTrackId = null
+        if (resumeAt > 0) player.seekTo(resumeAt)
+        val pause = remotePause
+        remotePause = null
+        if (pause == true) {
+            player.playWhenReady = false
+            player.pause()
+        } else {
+            player.play()
+        }
+        publish()
+        prefetchNext()
+    }
+
     private fun playStream(track: Track, stream: StreamInfo) {
         currentHls = stream.hls
         val artwork = track.thumbs
@@ -1032,7 +1159,7 @@ class PlaybackManager private constructor(app: Context) {
             "playback error videoMode=$videoMode videoHeight=$videoHeight: ${error.errorCodeName} " +
                 "${error.cause?.javaClass?.simpleName}: ${error.cause?.message}"
         )
-        if (videoMode && !LocalLibrary.isLocal(track.id) && !DownloadManager.isDownloaded(context, track.id)) {
+        if (videoMode && !LocalLibrary.isLocal(track.id) && !JellyfinStore.isJellyfin(track.id) && !DownloadManager.isDownloaded(context, track.id)) {
             // Stay on the video page: try the file video instead of switching to the song.
             if (videoHlsTried) {
                 state = state.copy(
@@ -1069,7 +1196,7 @@ class PlaybackManager private constructor(app: Context) {
             }
             return
         }
-        if (LocalLibrary.isLocal(track.id) || DownloadManager.isDownloaded(context, track.id)) {
+        if (LocalLibrary.isLocal(track.id) || JellyfinStore.isJellyfin(track.id) || DownloadManager.isDownloaded(context, track.id)) {
             state = state.copy(
                 playing = false,
                 buffering = false,
@@ -1140,9 +1267,38 @@ class PlaybackManager private constructor(app: Context) {
             autoplay = autoplay,
             autoplayIndex = autoStartIndex,
             videoMode = videoMode,
-            videoHeight = videoHeight
+            videoHeight = videoHeight,
+            source = queueSource,
+            audioInfo = audioLabel
         )
         persist()
+    }
+
+    /** Short real description of the audio stream, for the output sheet. */
+    private fun audioFormatLabel(f: Format): String {
+        val codec = when (f.sampleMimeType?.lowercase()) {
+            "audio/opus" -> "Opus"
+            "audio/mp4a-latm" -> "AAC"
+            "audio/mpeg" -> "MP3"
+            "audio/flac" -> "FLAC"
+            "audio/vorbis" -> "Vorbis"
+            "audio/alac" -> "ALAC"
+            "audio/pcm" -> "PCM"
+            "audio/eac3" -> "E-AC3"
+            "audio/ac3" -> "AC3"
+            else -> f.sampleMimeType?.substringAfter('/')?.uppercase()
+        }
+        val parts = mutableListOf<String>()
+        if (!codec.isNullOrBlank()) parts.add(codec)
+        if (f.sampleRate > 0) {
+            parts.add(
+                if (f.sampleRate % 1000 == 0) "${f.sampleRate / 1000} kHz"
+                else "%.1f kHz".format(f.sampleRate / 1000f)
+            )
+        }
+        if (f.bitrate > 0) parts.add("${f.bitrate / 1000} kbps")
+        parts.add("16-bit PCM")
+        return parts.joinToString(" · ")
     }
 
     private fun recordPlay(track: Track) {

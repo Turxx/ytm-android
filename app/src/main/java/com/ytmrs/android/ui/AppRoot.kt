@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -51,9 +53,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ytmrs.android.OnboardingPrefs
 import com.ytmrs.android.SignInActivity
 import com.ytmrs.android.SignInResult
 import com.ytmrs.android.playback.PlaybackManager
+import com.ytmrs.android.transfer.SpotifyPlaylist
 import com.ytmrs.core.Target
 import com.ytmrs.core.Track
 import kotlinx.coroutines.launch
@@ -64,6 +68,7 @@ sealed interface Screen {
     data object Library : Screen
     data object Settings : Screen
     data object ImportPlaylist : Screen
+    data object Jellyfin : Screen
     data class Collection(val id: String, val isAlbum: Boolean) : Screen
     data class Artist(val id: String) : Screen
 }
@@ -85,6 +90,8 @@ fun AppRoot() {
     var nowPlaying by remember { mutableStateOf(false) }
     var askedNotifications by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<com.ytmrs.android.UpdateChecker.UpdateInfo?>(null) }
+    var onboardingDone by remember { mutableStateOf(!OnboardingPrefs.shouldShow(context)) }
+    var onboardingSpotify by remember { mutableStateOf<SpotifyPlaylist?>(null) }
 
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -106,8 +113,13 @@ fun AppRoot() {
         val cookie = SignInResult.take()
         if (result.resultCode == Activity.RESULT_OK && cookie != null) {
             accountVm.signIn(cookie)
+            OnboardingPrefs.setDone(context)
+            onboardingDone = true
         } else {
-            accountVm.notice("Sign-in was closed. You are still signed out.")
+            accountVm.notice(
+                if (!onboardingDone) "Sign-in was closed. Try again, or paste cookies from a browser."
+                else "Sign-in was closed. You are still signed out."
+            )
         }
     }
 
@@ -123,7 +135,17 @@ fun AppRoot() {
             accountVm.notice("Asked the host to add: ${pick.title}")
         } else {
             askNotificationPermission()
-            playback.play(tracks, index)
+            val source = when (val s = backStack.last()) {
+                is Screen.Home -> "Home"
+                is Screen.Search -> "Search"
+                is Screen.Library -> "Library"
+                is Screen.ImportPlaylist -> "Imported playlist"
+                is Screen.Collection -> if (s.isAlbum) "Album" else "Playlist"
+                is Screen.Artist -> "Artist"
+                is Screen.Jellyfin -> "Jellyfin"
+                Screen.Settings -> "YouTube Music"
+            }
+            playback.play(tracks, index, source)
         }
     }
 
@@ -186,6 +208,51 @@ fun AppRoot() {
     BackHandler(enabled = backStack.size > 1 && !nowPlaying, onBack = goBack)
 
     val dynamicWall = playbackState.current?.takeIf { DynamicBackgroundPrefs.enabled(context) }
+
+    if (!onboardingDone) {
+        val finishWelcome: () -> Unit = {
+            OnboardingPrefs.setDone(context)
+            onboardingDone = true
+            onboardingSpotify = null
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            val picked = onboardingSpotify
+            if (picked != null) {
+                ImportPlaylistScreen(
+                    playback = playback,
+                    onBack = { onboardingSpotify = null },
+                    initialSpotifyPlaylist = picked,
+                    onPlaylistSaved = {
+                        finishWelcome()
+                        backStack.clear()
+                        backStack.add(Screen.Library)
+                    }
+                )
+            } else {
+                WelcomeScreen(
+                    onSignInYouTube = onSignIn,
+                    onCookieSignIn = { header ->
+                        accountVm.signIn(header)
+                        finishWelcome()
+                    },
+                    onUseWithoutAccount = { finishWelcome() },
+                    onOpenPublicLinkImport = {
+                        finishWelcome()
+                        backStack.clear()
+                        backStack.add(Screen.Home)
+                        backStack.add(Screen.ImportPlaylist)
+                    },
+                    onPickSpotifyPlaylist = { onboardingSpotify = it }
+                )
+            }
+        }
+        return
+    }
 
     Box(Modifier.fillMaxSize()) {
         if (dynamicWall != null) {
@@ -268,7 +335,14 @@ fun AppRoot() {
                         onPlay = onPlay,
                         onOpenImport = { backStack.add(Screen.ImportPlaylist) }
                     )
-                    is Screen.Settings -> SettingsScreen(homeVm)
+                    is Screen.Settings -> SettingsScreen(
+                        homeVm = homeVm,
+                        onOpenJellyfin = { backStack.add(Screen.Jellyfin) }
+                    )
+                    is Screen.Jellyfin -> JellyfinScreen(
+                        playback = playback,
+                        onBack = goBack
+                    )
                     is Screen.ImportPlaylist -> ImportPlaylistScreen(
                         playback = playback,
                         onBack = goBack

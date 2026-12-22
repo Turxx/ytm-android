@@ -1,6 +1,7 @@
 package com.ytmrs.android.transfer
 
 import android.content.Context
+import com.ytmrs.android.BuildConfig
 import android.content.Intent
 import android.net.Uri
 import android.util.Base64
@@ -40,7 +41,11 @@ object SpotifyAuth {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun clientId(context: Context): String = prefs(context).getString("client_id", "").orEmpty()
+    /** The saved developer Client ID, or the one built into the app. */
+    fun clientId(context: Context): String {
+        val saved = prefs(context).getString("client_id", "").orEmpty().trim()
+        return saved.ifBlank { BuildConfig.SPOTIFY_CLIENT_ID }
+    }
 
     fun setClientId(context: Context, id: String) {
         prefs(context).edit().putString("client_id", id.trim()).apply()
@@ -80,14 +85,32 @@ object SpotifyAuth {
                 "&code_challenge_method=S256" +
                 "&code_challenge=${enc(challenge)}" +
                 "&state=${enc(state)}"
-            withContext(Dispatchers.Main) {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
+            // Bind the loopback port first so a busy port gives a clear error
+            // before the browser opens.
+            val listener = ServerSocket()
+            try {
+                listener.reuseAddress = true
+                listener.bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT))
+            } catch (e: Exception) {
+                runCatching { listener.close() }
+                error("Spotify login port $PORT is busy. Close other login windows and try again.")
             }
-            val code = ServerSocket(PORT, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val code = listener.use { server ->
                 server.soTimeout = 180_000
-                val socket = server.accept()
+                withContext(Dispatchers.Main) {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    try {
+                        context.startActivity(intent)
+                    } catch (e: Exception) {
+                        error("No browser found. Install a browser to log in to Spotify.")
+                    }
+                }
+                val socket = try {
+                    server.accept()
+                } catch (e: java.net.SocketTimeoutException) {
+                    error("Spotify login timed out. Try again.")
+                }
                 socket.use { s ->
                     val reader = s.getInputStream().bufferedReader()
                     val requestLine = reader.readLine().orEmpty()
