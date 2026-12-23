@@ -329,8 +329,8 @@ fun CompanionBar(
     ) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (companion == "panda") {
-                    PandaMascot(
+                when (companion) {
+                    "panda" -> PandaMascot(
                         pose = if (state.playing) PandaState.WAVING else PandaState.STANDING,
                         modifier = Modifier.size(84.dp),
                         clock = { 0f },
@@ -338,8 +338,14 @@ fun CompanionBar(
                         hat = true,
                         glasses = false
                     )
-                } else {
-                    DancingCompanion(
+                    "cat" -> CatMascot(
+                        pose = if (state.playing) PandaState.WAVING else PandaState.STANDING,
+                        modifier = Modifier.size(84.dp),
+                        clock = { 0f },
+                        cycle = { 0f },
+                        glasses = false
+                    )
+                    else -> DancingCompanion(
                         playing = state.playing,
                         modifier = Modifier.size(84.dp)
                     )
@@ -348,7 +354,11 @@ fun CompanionBar(
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = if (companion == "panda") "PANDA" else "PRAX",
+                            text = when (companion) {
+                                "panda" -> "PANDA"
+                                "cat" -> "CAT"
+                                else -> "PRAX"
+                            },
                             color = MaterialTheme.colorScheme.primary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,

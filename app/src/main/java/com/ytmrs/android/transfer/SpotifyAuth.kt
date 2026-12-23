@@ -1,10 +1,14 @@
 package com.ytmrs.android.transfer
 
+import android.app.Activity
 import android.content.Context
-import com.ytmrs.android.BuildConfig
 import android.content.Intent
 import android.net.Uri
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.browser.customtabs.CustomTabsIntent
+import com.ytmrs.android.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -15,21 +19,33 @@ import org.json.JSONObject
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URLEncoder
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 data class SpotifyPlaylist(val id: String, val name: String, val trackCount: Int, val owner: String)
 
 /**
- * Spotify login with Authorization Code + PKCE (no client secret). Only song
- * names are read; Spotify audio is never downloaded or played.
+ * Spotify login with Authorization Code + PKCE (no client secret), opened in
+ * a Chrome Custom Tab. Only song names are read; Spotify audio is never
+ * downloaded or played.
  *
- * Setup: make an app at developer.spotify.com, add the redirect URI
- * http://127.0.0.1:8765/callback and paste the Client ID in Settings.
+ * Refresh and access tokens are encrypted with an Android Keystore key.
+ * Imported playlists live in a separate file and are never removed by logout
+ * or by an invalid_grant reconnect request.
  */
 object SpotifyAuth {
     private const val PREFS = "ytm_spotify"
+    private const val KEY_CLIENT_ID = "client_id"
+    private const val KEY_RECONNECT = "reconnect"
+    private const val KEY_ACCESS = "access"
+    private const val KEY_REFRESH = "refresh"
+    private const val KEYSTORE_ALIAS = "ytm_spotify_tokens"
     const val REDIRECT_URI = "http://127.0.0.1:8765/callback"
     private const val PORT = 8765
 
@@ -43,19 +59,40 @@ object SpotifyAuth {
 
     /** The saved developer Client ID, or the one built into the app. */
     fun clientId(context: Context): String {
-        val saved = prefs(context).getString("client_id", "").orEmpty().trim()
+        val saved = prefs(context).getString(KEY_CLIENT_ID, "").orEmpty().trim()
         return saved.ifBlank { BuildConfig.SPOTIFY_CLIENT_ID }
     }
 
     fun setClientId(context: Context, id: String) {
-        prefs(context).edit().putString("client_id", id.trim()).apply()
+        prefs(context).edit().putString(KEY_CLIENT_ID, id.trim()).apply()
     }
 
-    fun isLoggedIn(context: Context): Boolean =
-        !prefs(context).getString("access", null).isNullOrBlank()
+    fun needsReconnect(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_RECONNECT, false)
 
+    fun isLoggedIn(context: Context): Boolean =
+        !needsReconnect(context) &&
+            (!getSecret(context, KEY_ACCESS).isNullOrBlank() || !getSecret(context, KEY_REFRESH).isNullOrBlank())
+
+    /** Removes only Spotify tokens. Imported playlists stay on the phone. */
     fun logout(context: Context) {
-        prefs(context).edit().remove("access").remove("refresh").apply()
+        putSecret(context, KEY_ACCESS, null)
+        putSecret(context, KEY_REFRESH, null)
+        prefs(context).edit()
+            .remove(KEY_RECONNECT)
+            .remove("access")
+            .remove("refresh")
+            .remove("access_iv").remove("access_data")
+            .remove("refresh_iv").remove("refresh_data")
+            .apply()
+    }
+
+    private fun markReconnect(context: Context) {
+        prefs(context).edit().putBoolean(KEY_RECONNECT, true).apply()
+    }
+
+    private fun clearReconnect(context: Context) {
+        prefs(context).edit().putBoolean(KEY_RECONNECT, false).apply()
     }
 
     private fun randomToken(bytes: Int): String {
@@ -66,11 +103,13 @@ object SpotifyAuth {
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
-    /** Opens the Spotify login page and catches the loopback redirect. */
+    /** Opens the Spotify login page in a Chrome Custom Tab and catches the loopback redirect. */
     suspend fun login(context: Context): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val clientId = clientId(context)
-            if (clientId.isBlank()) error("Add your Spotify Client ID first")
+            if (clientId.isBlank()) {
+                error("Spotify is not configured in this build. Add SPOTIFY_CLIENT_ID to local.properties.")
+            }
             val verifier = randomToken(48)
             val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray())
             val challenge = Base64.encodeToString(
@@ -98,12 +137,23 @@ object SpotifyAuth {
             val code = listener.use { server ->
                 server.soTimeout = 180_000
                 withContext(Dispatchers.Main) {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val custom = CustomTabsIntent.Builder()
+                        .setShowTitle(true)
+                        .build()
+                        .intent
+                    custom.data = Uri.parse(url)
+                    if (context !is Activity) custom.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     try {
-                        context.startActivity(intent)
+                        context.startActivity(custom)
                     } catch (e: Exception) {
-                        error("No browser found. Install a browser to log in to Spotify.")
+                        try {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        } catch (e2: Exception) {
+                            error("No browser found. Install a browser to log in to Spotify.")
+                        }
                     }
                 }
                 val socket = try {
@@ -157,18 +207,24 @@ object SpotifyAuth {
                     error("Spotify login failed: $msg")
                 }
                 val json = JSONObject(text)
-                prefs(context).edit()
-                    .putString("access", json.getString("access_token"))
-                    .putString("refresh", json.optString("refresh_token", ""))
-                    .apply()
+                val access = json.getString("access_token")
+                val refresh = json.optString("refresh_token", "")
+                putSecret(context, KEY_ACCESS, access)
+                putSecret(context, KEY_REFRESH, refresh)
+                clearReconnect(context)
             }
         }
     }
 
+    /**
+     * Refresh the access token and rotate the refresh token when Spotify sends
+     * a new one. invalid_grant means Spotify rejected the refresh token: mark
+     * the account for reconnect, but keep the stored tokens and saved playlists.
+     */
     private fun refresh(context: Context): String? {
         val clientId = clientId(context)
-        val refresh = prefs(context).getString("refresh", "").orEmpty()
-        if (clientId.isBlank() || refresh.isBlank()) return null
+        val refresh = getSecret(context, KEY_REFRESH)
+        if (clientId.isBlank() || refresh.isNullOrBlank()) return null
         val body = FormBody.Builder()
             .add("client_id", clientId)
             .add("grant_type", "refresh_token")
@@ -180,22 +236,33 @@ object SpotifyAuth {
             .build()
         return runCatching {
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val json = JSONObject(resp.body?.string().orEmpty())
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val error = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
+                    if (resp.code == 400 || error == "invalid_grant" || text.contains("invalid_grant")) {
+                        markReconnect(context)
+                    }
+                    return null
+                }
+                val json = JSONObject(text)
                 val token = json.getString("access_token")
-                prefs(context).edit().putString("access", token).apply()
                 val newRefresh = json.optString("refresh_token", "")
-                if (newRefresh.isNotBlank()) prefs(context).edit().putString("refresh", newRefresh).apply()
+                putSecret(context, KEY_ACCESS, token)
+                if (newRefresh.isNotBlank()) putSecret(context, KEY_REFRESH, newRefresh)
                 token
             }
         }.getOrNull()
     }
 
     private fun apiGet(context: Context, url: String): JSONObject? {
-        var token = prefs(context).getString("access", null)
+        if (needsReconnect(context)) error("Reconnect Spotify")
+        var token = getSecret(context, KEY_ACCESS)
         repeat(2) { attempt ->
             if (token.isNullOrBlank()) token = refresh(context)
-            if (token.isNullOrBlank()) return null
+            if (needsReconnect(context)) error("Reconnect Spotify")
+            if (token.isNullOrBlank()) {
+                error("Could not reach Spotify. Check your connection and try again.")
+            }
             val req = Request.Builder()
                 .url(url)
                 .header("Authorization", "Bearer $token")
@@ -207,6 +274,10 @@ object SpotifyAuth {
                 }
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
+                    if (text.contains("invalid_grant")) {
+                        markReconnect(context)
+                        error("Reconnect Spotify")
+                    }
                     val msg = runCatching { JSONObject(text).optJSONObject("error")?.optString("message") }
                         .getOrNull().orEmpty().ifBlank { "HTTP ${resp.code}" }
                     error("Spotify API: $msg")
@@ -214,13 +285,14 @@ object SpotifyAuth {
                 return JSONObject(text)
             }
         }
-        return null
+        error("Reconnect Spotify")
     }
 
     suspend fun playlists(context: Context): Result<List<SpotifyPlaylist>> = withContext(Dispatchers.IO) {
         runCatching {
+            if (needsReconnect(context)) error("Reconnect Spotify")
             val json = apiGet(context, "https://api.spotify.com/v1/me/playlists?limit=50")
-                ?: error("Spotify login expired. Login again.")
+                ?: error("Could not reach Spotify. Check your connection and try again.")
             val arr = json.optJSONArray("items") ?: JSONArray()
             (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -238,12 +310,14 @@ object SpotifyAuth {
     suspend fun playlistEntries(context: Context, playlistId: String): Result<List<ImportEntry>> =
         withContext(Dispatchers.IO) {
             runCatching {
+                if (needsReconnect(context)) error("Reconnect Spotify")
                 val out = mutableListOf<ImportEntry>()
                 var url = "https://api.spotify.com/v1/playlists/$playlistId/tracks?limit=100"
                 var pages = 0
                 while (url.isNotBlank() && pages < 20) {
                     pages++
-                    val json = apiGet(context, url) ?: error("Spotify login expired. Login again.")
+                    val json = apiGet(context, url)
+                        ?: error("Could not reach Spotify. Check your connection and try again.")
                     val items = json.optJSONArray("items") ?: break
                     for (i in 0 until items.length()) {
                         val track = items.optJSONObject(i)?.optJSONObject("track") ?: continue
@@ -260,4 +334,74 @@ object SpotifyAuth {
                 out
             }
         }
+
+    // ---- Android Keystore encryption for access and refresh tokens ----
+
+    @Synchronized
+    private fun putSecret(context: Context, name: String, value: String?) {
+        val p = prefs(context)
+        if (value.isNullOrBlank()) {
+            p.edit()
+                .remove(name)
+                .remove("${name}_iv")
+                .remove("${name}_data")
+                .apply()
+            return
+        }
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            val iv = cipher.iv
+            val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+            p.edit()
+                .putString("${name}_iv", Base64.encodeToString(iv, Base64.NO_WRAP))
+                .putString("${name}_data", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .remove(name)
+                .apply()
+        } catch (_: Exception) {
+            // Keep whatever encrypted token already exists.
+        }
+    }
+
+    @Synchronized
+    private fun getSecret(context: Context, name: String): String? {
+        val p = prefs(context)
+        val legacy = p.getString(name, null)
+        if (!legacy.isNullOrBlank()) {
+            putSecret(context, name, legacy)
+            return legacy
+        }
+        val iv = p.getString("${name}_iv", null)
+        val data = p.getString("${name}_data", null)
+        if (iv == null || data == null) return null
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                key(),
+                GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP))
+            )
+            String(cipher.doFinal(Base64.decode(data, Base64.NO_WRAP)), Charsets.UTF_8)
+        } catch (_: Exception) {
+            p.edit().remove("${name}_iv").remove("${name}_data").apply()
+            null
+        }
+    }
+
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(KEYSTORE_ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return generator.generateKey()
+    }
 }

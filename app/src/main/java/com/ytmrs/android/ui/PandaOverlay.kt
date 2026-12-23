@@ -160,6 +160,7 @@ fun PandaOverlay(
     playback: PlaybackManager,
     nowPlaying: Boolean,
     bottomReserved: Dp = 140.dp,
+    companion: String = "panda",
 ) {
     val context = LocalContext.current
     val playbackState = playback.state
@@ -529,51 +530,78 @@ fun PandaOverlay(
         }
 
         // Panda. Drag to place it anywhere; tap to show song suggestions.
+        // The touch layer is smaller than the 72dp/84dp layout box, so taps
+        // outside the panda body pass through to the player controls below.
         val freelyPlaced = userPos != null
-        PandaMascot(
-            pose = pandaState,
+        Box(
             modifier = Modifier
                 .size(sizeDp)
-                .offset { IntOffset(pos.value.x.roundToInt(), pos.value.y.roundToInt()) }
-                .pointerInput(wPx, topPx, bottomPx) {
-                    detectTapGestures {
-                        if (!askActive.value) {
-                            events.trySend(PandaEvent.TapAsk)
+                .offset { IntOffset(pos.value.x.roundToInt(), pos.value.y.roundToInt()) },
+            contentAlignment = Alignment.Center
+        ) {
+            when (companion) {
+                "cat" -> CatMascot(
+                    pose = pandaState,
+                    modifier = Modifier.fillMaxSize(),
+                    clock = { seconds.floatValue },
+                    cycle = { cycle.floatValue },
+                    glasses = nowPlaying,
+                    onTimeline = nowPlaying || freelyPlaced,
+                    mirror = edgeSide > 0 && !nowPlaying && !freelyPlaced,
+                    showShadow = !nowPlaying && !freelyPlaced && pandaState == PandaState.WALKING
+                )
+                "prax" -> DancingCompanion(
+                    playing = playbackState.playing,
+                    modifier = Modifier.fillMaxSize()
+                )
+                else -> PandaMascot(
+                    pose = pandaState,
+                    modifier = Modifier.fillMaxSize(),
+                    clock = { seconds.floatValue },
+                    cycle = { cycle.floatValue },
+                    hat = !morning,
+                    glasses = nowPlaying,
+                    onTimeline = nowPlaying || freelyPlaced,
+                    mirror = edgeSide > 0 && !nowPlaying && !freelyPlaced,
+                    showShadow = !nowPlaying && !freelyPlaced && pandaState == PandaState.WALKING
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(sizeDp * 0.78f)
+                    .pointerInput(wPx, topPx, bottomPx) {
+                        detectTapGestures {
+                            if (!askActive.value) {
+                                events.trySend(PandaEvent.TapAsk)
+                            }
                         }
                     }
-                }
-                .pointerInput(wPx, hPx, topPx, bottomPx) {
-                    detectDragGestures(
-                        onDragStart = {
-                            dragging = true
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            scope.launch {
-                                val cur = pos.value
-                                val nx = (cur.x + dragAmount.x).coerceIn(0f, (wPx - sizePx).coerceAtLeast(0f))
-                                val ny = (cur.y + dragAmount.y).coerceIn(topPx, bottomPx)
-                                pos.snapTo(Offset(nx, ny))
+                    .pointerInput(wPx, hPx, topPx, bottomPx) {
+                        detectDragGestures(
+                            onDragStart = {
+                                dragging = true
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                scope.launch {
+                                    val cur = pos.value
+                                    val nx = (cur.x + dragAmount.x).coerceIn(0f, (wPx - sizePx).coerceAtLeast(0f))
+                                    val ny = (cur.y + dragAmount.y).coerceIn(topPx, bottomPx)
+                                    pos.snapTo(Offset(nx, ny))
+                                }
+                            },
+                            onDragEnd = {
+                                userPos = pos.value
+                                dragging = false
+                            },
+                            onDragCancel = {
+                                userPos = pos.value
+                                dragging = false
                             }
-                        },
-                        onDragEnd = {
-                            userPos = pos.value
-                            dragging = false
-                        },
-                        onDragCancel = {
-                            userPos = pos.value
-                            dragging = false
-                        }
-                    )
-                },
-            clock = { seconds.floatValue },
-            cycle = { cycle.floatValue },
-            hat = !morning,
-            glasses = nowPlaying,
-            onTimeline = nowPlaying || freelyPlaced,
-            mirror = edgeSide > 0 && !nowPlaying && !freelyPlaced,
-            showShadow = !nowPlaying && !freelyPlaced && pandaState == PandaState.WALKING
-        )
+                        )
+                    }
+            )
+        }
 
         // Speech bubble.
         val currentSpeech = speech
@@ -625,7 +653,7 @@ fun PandaOverlay(
                     if (playback.state.current != null) {
                         CompanionBar(
                             playback = playback,
-                            companion = "panda",
+                            companion = companion,
                             onClose = { askDeferred?.complete(Unit) }
                         )
                     } else {

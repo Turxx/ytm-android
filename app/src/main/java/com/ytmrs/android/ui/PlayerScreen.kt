@@ -423,7 +423,20 @@ fun NowPlayingScreen(
         )
     }
 
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(bgTop, bgBottom)))) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            // Keep touches on Now Playing from passing through to the screen
+            // underneath (for example a Library song row starting a new song).
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent()
+                    }
+                }
+            }
+            .background(Brush.verticalGradient(listOf(bgTop, bgBottom)))
+    ) {
         if (dynamicOn) {
             DynamicBackground(
                 thumbs = track.thumbs,

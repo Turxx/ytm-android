@@ -101,6 +101,7 @@ fun ImportPlaylistScreen(
     var loggedIn by remember { mutableStateOf(SpotifyAuth.isLoggedIn(context)) }
     var clientId by remember { mutableStateOf(SpotifyAuth.clientId(context)) }
     var loginBusy by remember { mutableStateOf(false) }
+    var spotifyReconnect by remember { mutableStateOf(SpotifyAuth.needsReconnect(context)) }
     var spotifyMessage by remember { mutableStateOf<String?>(null) }
     var spotifyPlaylists by remember { mutableStateOf<List<SpotifyPlaylist>>(emptyList()) }
 
@@ -115,8 +116,13 @@ fun ImportPlaylistScreen(
         if (loggedIn) {
             scope.launch {
                 SpotifyAuth.playlists(context)
-                    .onSuccess { spotifyPlaylists = it; spotifyMessage = null }
-                    .onFailure { spotifyMessage = it.message }
+                    .onSuccess { spotifyPlaylists = it; spotifyMessage = null; spotifyReconnect = false }
+                    .onFailure {
+                        spotifyMessage = it.message
+                        if (SpotifyAuth.needsReconnect(context) ||
+                            it.message?.contains("Reconnect Spotify", ignoreCase = true) == true
+                        ) spotifyReconnect = true
+                    }
             }
         }
     }
@@ -353,6 +359,7 @@ fun ImportPlaylistScreen(
                                 if (loggedIn) {
                                     SpotifyAuth.logout(context)
                                     loggedIn = false
+                                    spotifyReconnect = false
                                     spotifyPlaylists = emptyList()
                                 } else {
                                     SpotifyAuth.setClientId(context, clientId)
@@ -361,8 +368,13 @@ fun ImportPlaylistScreen(
                                     scope.launch {
                                         val res = SpotifyAuth.login(context)
                                         loginBusy = false
-                                        res.onSuccess { loggedIn = true }
-                                            .onFailure { spotifyMessage = it.message }
+                                        res.onSuccess { loggedIn = true; spotifyReconnect = false }
+                                            .onFailure {
+                                                spotifyMessage = it.message
+                                                if (SpotifyAuth.needsReconnect(context) ||
+                                                    it.message?.contains("Reconnect Spotify", ignoreCase = true) == true
+                                                ) spotifyReconnect = true
+                                            }
                                     }
                                 }
                             },
@@ -371,7 +383,9 @@ fun ImportPlaylistScreen(
                         ) {
                             Text(
                                 if (loginBusy) "Waiting for browser…"
-                                else if (loggedIn) "Logout" else "Login with Spotify",
+                                else if (loggedIn) "Logout"
+                                else if (spotifyReconnect) "Reconnect Spotify"
+                                else "Login with Spotify",
                                 fontSize = 12.sp
                             )
                         }

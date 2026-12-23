@@ -1,6 +1,11 @@
 package com.ytmrs.android.ui
 
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -11,6 +16,8 @@ import androidx.lifecycle.viewModelScope
 import com.ytmrs.android.AccountStore
 import com.ytmrs.android.CoreClient
 import com.ytmrs.android.HomeRegions
+import com.ytmrs.android.LibraryCache
+import com.ytmrs.android.NetworkStatus
 import com.ytmrs.android.RecentStore
 import com.ytmrs.android.Region
 import com.ytmrs.core.Account
@@ -313,10 +320,12 @@ data class AccountUi(
     val restored: Boolean = false,
     val signedIn: Boolean = false,
     val account: Account? = null,
-    val busy: Boolean = false
+    val busy: Boolean = false,
+    val needsReconnect: Boolean = false
 )
 
-class AccountViewModel : ViewModel() {
+class AccountViewModel(app: Application) : AndroidViewModel(app) {
+    private val context = app.applicationContext
     var state by mutableStateOf(AccountUi())
         private set
     var message by mutableStateOf<String?>(null)
@@ -326,10 +335,36 @@ class AccountViewModel : ViewModel() {
     var revision by mutableIntStateOf(0)
         private set
 
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var validating = false
+
     init {
         restore()
+        registerNetwork()
     }
 
+    private fun registerNetwork() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                viewModelScope.launch { validate() }
+            }
+        }
+        networkCallback = callback
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching { cm.registerNetworkCallback(request, callback) }
+    }
+
+    override fun onCleared() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        networkCallback?.let { runCatching { cm?.unregisterNetworkCallback(it) } }
+        networkCallback = null
+        super.onCleared()
+    }
+
+    /** Load the saved session from disk first. Validate only when online. */
     private fun restore() {
         val cookie = AccountStore.load()
         if (cookie == null) {
@@ -337,31 +372,66 @@ class AccountViewModel : ViewModel() {
             revision++
             return
         }
+        val cached = AccountStore.loadProfile()
+        state = AccountUi(restored = true, signedIn = true, account = cached)
+        revision++
+        if (NetworkStatus.isOnline(context)) validate() else {
+            // Offline: keep the signed-in state; the network callback validates later.
+        }
+    }
+
+    private fun validate() {
+        val cookie = AccountStore.load() ?: return
+        if (validating || !NetworkStatus.isOnline(context)) return
+        validating = true
         viewModelScope.launch {
             try {
                 val account = CoreClient.io { signIn(cookie) }
                 CoreClient.persistSession()
-                state = AccountUi(restored = true, signedIn = true, account = account)
+                AccountStore.saveProfile(account)
+                state = AccountUi(
+                    restored = true,
+                    signedIn = true,
+                    account = account,
+                    needsReconnect = false
+                )
             } catch (e: Exception) {
-                // The saved session is no longer valid: forget it.
-                CoreClient.ytm.signOut()
-                AccountStore.clear()
-                state = AccountUi(restored = true)
-                message = "Your YouTube sign-in expired. Sign in again."
+                // Never clear the saved session here. Offline, timeouts, DNS,
+                // 5xx and 429 are temporary. Only a clear server rejection asks
+                // the user to reconnect, and even then local data is kept.
+                if (definiteAuthRejection(e.message)) {
+                    state = state.copy(restored = true, signedIn = true, needsReconnect = true)
+                    message = "Your YouTube sign-in needs to be renewed. Tap Reconnect."
+                } else {
+                    state = state.copy(restored = true, signedIn = true)
+                }
+            } finally {
+                validating = false
+                revision++
             }
-            revision++
         }
     }
 
     /** Check the cookie captured by the sign-in WebView and keep the session. */
     fun signIn(cookie: String) {
         if (state.busy) return
+        if (!NetworkStatus.isOnline(context)) {
+            message = "A connection is needed to sign in."
+            return
+        }
         state = state.copy(busy = true)
         viewModelScope.launch {
             try {
                 val account = CoreClient.io { signIn(cookie) }
+                AccountStore.save(cookie)
                 CoreClient.persistSession()
-                state = AccountUi(restored = true, signedIn = true, account = account)
+                AccountStore.saveProfile(account)
+                state = AccountUi(
+                    restored = true,
+                    signedIn = true,
+                    account = account,
+                    needsReconnect = false
+                )
                 message = account.name?.let { "Signed in as $it" } ?: "Signed in"
             } catch (e: Exception) {
                 state = state.copy(busy = false)
@@ -374,6 +444,7 @@ class AccountViewModel : ViewModel() {
     fun signOut() {
         CoreClient.ytm.signOut()
         AccountStore.clear()
+        LibraryCache.clear(context)
         state = AccountUi(restored = true)
         message = "Signed out"
         revision++
@@ -385,6 +456,21 @@ class AccountViewModel : ViewModel() {
 
     fun consumeMessage() {
         message = null
+    }
+
+    private fun definiteAuthRejection(message: String?): Boolean {
+        val text = message?.lowercase().orEmpty()
+        if (text.isBlank()) return false
+        if (text.contains("timeout") || text.contains("timed out") ||
+            text.contains("dns") || text.contains("connect") ||
+            text.contains("network") || text.contains("http 429") ||
+            Regex("http 5\\d\\d").containsMatchIn(text)
+        ) return false
+        return text.contains("did not recognise") ||
+            text.contains("missing the sapisid") ||
+            text.contains("sign-in has expired") ||
+            text.contains("sign in again") ||
+            text.contains("http 401")
     }
 }
 
@@ -401,7 +487,8 @@ sealed interface LibraryContent {
     data class Tracks(val items: List<Track>) : LibraryContent
 }
 
-class LibraryViewModel : ViewModel() {
+class LibraryViewModel(app: Application) : AndroidViewModel(app) {
+    private val context = app.applicationContext
     var tab by mutableStateOf(LibraryTab.SONGS)
         private set
     var state by mutableStateOf<LoadState<LibraryContent>>(LoadState.Loading)
@@ -447,6 +534,14 @@ class LibraryViewModel : ViewModel() {
 
     private fun load(target: LibraryTab) {
         job?.cancel()
+        val cached = LibraryCache.load(context, target)
+        if (!NetworkStatus.isOnline(context) && cached != null) {
+            val ready = LoadState.Ready(cached)
+            cache[target] = ready
+            state = ready
+            refreshing = false
+            return
+        }
         state = LoadState.Loading
         job = viewModelScope.launch {
             val result = try {
@@ -460,9 +555,12 @@ class LibraryViewModel : ViewModel() {
                     LibraryTab.HISTORY -> LibraryContent.Tracks(CoreClient.io { history() })
                 }
                 CoreClient.persistSession()
+                LibraryCache.save(context, target, content)
                 LoadState.Ready(content)
             } catch (e: Exception) {
-                LoadState.Failed(e.message ?: "Could not load your library")
+                val offline = LibraryCache.load(context, target)
+                if (offline != null) LoadState.Ready(offline)
+                else LoadState.Failed(e.message ?: "Could not load your library")
             }
             cache[target] = result
             if (tab == target) {

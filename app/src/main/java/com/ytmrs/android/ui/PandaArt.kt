@@ -81,6 +81,7 @@ fun PandaMascot(
     onTimeline: Boolean = false,
     mirror: Boolean = false,
     showShadow: Boolean = false,
+    forceBlink: Boolean = false,
 ) {
     Canvas(modifier) {
         val t = clock()
@@ -115,7 +116,7 @@ fun PandaMascot(
             )
         }
 
-        val blink = if (t <= 0f) false else ((t + 1.3f) % 4.4f) < 0.13f
+        val blink = forceBlink || (if (t <= 0f) false else ((t + 1.3f) % 4.4f) < 0.13f)
         val eyesClosed = when (pose) {
             PandaState.WAVING, PandaState.WALKING -> false
             else -> blink
@@ -534,6 +535,194 @@ fun PandaMascot(
                         drawOval(Color(0xFFD3DFF0), Offset(28f * u, 22f * u), Size(20f * u, 5f * u))
                     }
                     drawPath(brim, outline, style = sw(1.15f))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The cat companion, drawn with layered vectors. It shares the same pose
+ * states as the panda so every companion can do the same actions in the app.
+ */
+@Composable
+fun CatMascot(
+    pose: PandaState,
+    modifier: Modifier = Modifier,
+    clock: () -> Float = { 0f },
+    cycle: () -> Float = { 0f },
+    onTimeline: Boolean = false,
+    mirror: Boolean = false,
+    showShadow: Boolean = false,
+    glasses: Boolean = false,
+    forceBlink: Boolean = false,
+) {
+    Canvas(modifier) {
+        val t = clock()
+        val cyc = cycle()
+        val u = size.minDimension / 100f
+        val ox = (size.width - 100f * u) / 2f
+        val oy = (size.height - 100f * u) / 2f
+
+        val orange = Color(0xFFE8944A)
+        val orangeDark = Color(0xFFB96A2C)
+        val cream = Color(0xFFFFF1DA)
+        val ink = Color(0xFF2A1B12)
+        val pink = Color(0xFFF28BA8)
+        val amber = Color(0xFF8BD16A)
+
+        fun sw(w: Float) = Stroke(width = w * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        val standingBody = onTimeline || pose == PandaState.WALKING
+        if (showShadow) {
+            drawOval(
+                color = Color(0xFFB9D8F5).copy(alpha = 0.85f),
+                topLeft = Offset(ox + 22f * u, oy + 88f * u),
+                size = Size(56f * u, 8.6f * u)
+            )
+        }
+
+        val blink = forceBlink || (if (t <= 0f) false else ((t + 1.3f) % 4.4f) < 0.13f)
+        val eyesClosed = when (pose) {
+            PandaState.WAVING, PandaState.WALKING -> false
+            else -> blink
+        }
+        val breath = sin(t * 1.7f)
+        val step = sin(cyc * 2f * PI.toFloat())
+        var rot = 0f
+        var ty = 0f
+        when (pose) {
+            PandaState.CLINGING -> rot = -6f + sin(t * 1.2f) * 1.2f
+            PandaState.WAVING -> rot = -6f + sin(t * 1.2f) * 1.0f
+            PandaState.CLIMBING_DOWN -> rot = step * 4f
+            PandaState.WALKING -> {
+                rot = step * 3f
+                ty = -abs(step) * 1.4f
+            }
+            PandaState.STANDING -> rot = sin(t * 1.2f) * 0.8f
+            PandaState.ASKING -> rot = -6f + sin(t * 1.2f) * 1.0f
+        }
+        val tailSway = sin(t * 2.2f) * 4f
+
+        translate(ox, oy) {
+            withTransform({
+                if (mirror) scale(-1f, 1f, pivot = Offset(50f * u, 50f * u))
+                scale(1f, 1f - breath * 0.008f, pivot = Offset(50f * u, 88f * u))
+                rotate(rot, pivot = Offset(50f * u, 62f * u))
+                translate(0f, ty * u)
+            }) {
+                // Tail.
+                val tail = Path().apply {
+                    moveTo(69f * u, 72f * u)
+                    quadraticBezierTo(92f * u, (64f + tailSway) * u, 86f * u, (42f + tailSway) * u)
+                }
+                drawPath(tail, orangeDark, style = sw(7f))
+                drawCircle(orange, 4.2f * u, Offset(86f * u, (41f + tailSway) * u))
+
+                // Feet.
+                val footOff = if (pose == PandaState.WALKING) step * 4f else 0f
+                drawOval(orange, Offset((33f + footOff) * u, 81f * u), Size(15f * u, 9f * u))
+                drawOval(orange, Offset((52f - footOff) * u, 81f * u), Size(15f * u, 9f * u))
+                drawOval(cream, Offset((37f + footOff) * u, 84f * u), Size(7f * u, 4f * u))
+                drawOval(cream, Offset((56f - footOff) * u, 84f * u), Size(7f * u, 4f * u))
+
+                // Body and belly.
+                drawOval(orange, Offset(29f * u, 49f * u), Size(42f * u, 39f * u))
+                drawOval(cream, Offset(39f * u, 58f * u), Size(22f * u, 25f * u))
+
+                // Arms. Raise them when waving.
+                val lift = if (pose == PandaState.WAVING) 13f + sin(t * 9f) * 4f else 0f
+                drawLine(
+                    color = orange,
+                    start = Offset(33f * u, 63f * u),
+                    end = Offset((24f - lift * 0.3f) * u, (68f - lift) * u),
+                    strokeWidth = 7f * u,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = orange,
+                    start = Offset(67f * u, 63f * u),
+                    end = Offset((76f + lift * 0.3f) * u, (68f - lift) * u),
+                    strokeWidth = 7f * u,
+                    cap = StrokeCap.Round
+                )
+
+                // Ears (behind head).
+                val leftEar = Path().apply {
+                    moveTo(28f * u, 28f * u)
+                    lineTo(32f * u, 9f * u)
+                    lineTo(45f * u, 22f * u)
+                    close()
+                }
+                val rightEar = Path().apply {
+                    moveTo(72f * u, 28f * u)
+                    lineTo(68f * u, 9f * u)
+                    lineTo(55f * u, 22f * u)
+                    close()
+                }
+                drawPath(leftEar, orange)
+                drawPath(rightEar, orange)
+                drawLine(orangeDark, Offset(31f * u, 24f * u), Offset(33f * u, 14f * u), 2.2f * u, StrokeCap.Round)
+                drawLine(orangeDark, Offset(69f * u, 24f * u), Offset(67f * u, 14f * u), 2.2f * u, StrokeCap.Round)
+                drawPath(
+                    Path().apply {
+                        moveTo(31f * u, 24f * u); lineTo(33f * u, 15f * u); lineTo(41f * u, 22f * u); close()
+                    },
+                    pink
+                )
+                drawPath(
+                    Path().apply {
+                        moveTo(69f * u, 24f * u); lineTo(67f * u, 15f * u); lineTo(59f * u, 22f * u); close()
+                    },
+                    pink
+                )
+
+                // Head.
+                drawCircle(orange, 22f * u, Offset(50f * u, 38f * u))
+                // Head stripes.
+                drawLine(orangeDark, Offset(44f * u, 18f * u), Offset(42f * u, 25f * u), 2.4f * u, StrokeCap.Round)
+                drawLine(orangeDark, Offset(50f * u, 17f * u), Offset(50f * u, 25f * u), 2.4f * u, StrokeCap.Round)
+                drawLine(orangeDark, Offset(56f * u, 18f * u), Offset(58f * u, 25f * u), 2.4f * u, StrokeCap.Round)
+
+                // Eyes.
+                val leftEye = Offset(39f * u, 38f * u)
+                val rightEye = Offset(61f * u, 38f * u)
+                if (eyesClosed) {
+                    drawLine(ink, Offset(35f * u, 38f * u), Offset(43f * u, 38f * u), 2.2f * u, StrokeCap.Round)
+                    drawLine(ink, Offset(57f * u, 38f * u), Offset(65f * u, 38f * u), 2.2f * u, StrokeCap.Round)
+                } else {
+                    drawOval(amber, Offset(34.5f * u, 33f * u), Size(9f * u, 10f * u))
+                    drawOval(amber, Offset(56.5f * u, 33f * u), Size(9f * u, 10f * u))
+                    drawOval(ink, Offset(38f * u, 35f * u), Size(3.4f * u, 7f * u))
+                    drawOval(ink, Offset(59f * u, 35f * u), Size(3.4f * u, 7f * u))
+                    drawCircle(Color.White, 1.1f * u, Offset(39f * u, 36.5f * u))
+                    drawCircle(Color.White, 1.1f * u, Offset(60f * u, 36.5f * u))
+                }
+
+                // Nose and mouth.
+                drawPath(
+                    Path().apply {
+                        moveTo(47f * u, 46f * u); lineTo(53f * u, 46f * u); lineTo(50f * u, 49f * u); close()
+                    },
+                    pink
+                )
+                drawArc(ink, 15f, 150f, false, Offset(45f * u, 47f * u), Size(5f * u, 5f * u), style = sw(1.3f))
+                drawArc(ink, 15f, 150f, false, Offset(50f * u, 47f * u), Size(5f * u, 5f * u), style = sw(1.3f))
+
+                // Whiskers.
+                drawLine(ink, Offset(29f * u, 45f * u), Offset(19f * u, 43f * u), 1.2f * u, StrokeCap.Round)
+                drawLine(ink, Offset(29f * u, 48f * u), Offset(19f * u, 50f * u), 1.2f * u, StrokeCap.Round)
+                drawLine(ink, Offset(71f * u, 45f * u), Offset(81f * u, 43f * u), 1.2f * u, StrokeCap.Round)
+                drawLine(ink, Offset(71f * u, 48f * u), Offset(81f * u, 50f * u), 1.2f * u, StrokeCap.Round)
+
+                // Cheeks.
+                drawCircle(pink.copy(alpha = 0.45f), 3.2f * u, Offset(33f * u, 45f * u))
+                drawCircle(pink.copy(alpha = 0.45f), 3.2f * u, Offset(67f * u, 45f * u))
+
+                if (glasses) {
+                    drawCircle(ink, 9.5f * u, leftEye, style = sw(2.2f))
+                    drawCircle(ink, 9.5f * u, rightEye, style = sw(2.2f))
+                    drawLine(ink, Offset(48f * u, 37f * u), Offset(52f * u, 37f * u), 2f * u, StrokeCap.Round)
                 }
             }
         }

@@ -139,8 +139,12 @@ private fun createSignInWebView(
                 val cookie = CookieManager.getInstance()
                     .getCookie("https://music.youtube.com") ?: return
                 if (hasSapisid(cookie)) {
+                    // Keep the captured cookie header, then flush CookieManager so
+                    // nothing captured is lost before the WebView profile is cleared.
                     SignInResult.put(cookie)
-                    // Don't keep the signed-in browser profile around.
+                    CookieManager.getInstance().flush()
+                    // Don't keep the signed-in browser profile around. This clears
+                    // only the WebView jar; the app session is encrypted separately.
                     CookieManager.getInstance().removeAllCookies(null)
                     CookieManager.getInstance().flush()
                     WebStorage.getInstance().deleteAllData()

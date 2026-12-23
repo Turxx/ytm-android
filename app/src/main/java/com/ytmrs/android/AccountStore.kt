@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.ytmrs.core.Account
+import org.json.JSONObject
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -12,14 +14,16 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Keeps the signed-in Google cookie header in app-private storage, encrypted
- * with a key that lives in the Android Keystore. The cookie never goes to
- * logs, commits or backups in a readable form.
+ * Keeps the signed-in Google cookie header and cached account profile in
+ * app-private storage, encrypted with a key that lives in the Android
+ * Keystore. The cookie never goes to logs, commits or backups.
  */
 object AccountStore {
     private const val PREFS = "ytm_account"
     private const val KEY_IV = "iv"
     private const val KEY_DATA = "data"
+    private const val KEY_ACCOUNT_IV = "account_iv"
+    private const val KEY_ACCOUNT_DATA = "account_data"
     private const val ALIAS = "ytm_account_cookie"
 
     @Volatile
@@ -80,7 +84,53 @@ object AccountStore {
         }
     }
 
-    /** Remove the stored cookie. */
+    /** Store the account name and photo so the signed-in user shows offline. */
+    @Synchronized
+    fun saveProfile(account: Account) {
+        val prefs = prefs() ?: return
+        try {
+            val json = JSONObject().apply {
+                put("name", account.name ?: JSONObject.NULL)
+                put("photo", account.photo ?: JSONObject.NULL)
+            }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            val iv = cipher.iv
+            val encrypted = cipher.doFinal(json.toString().toByteArray(Charsets.UTF_8))
+            prefs.edit()
+                .putString(KEY_ACCOUNT_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                .putString(KEY_ACCOUNT_DATA, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .apply()
+        } catch (e: Exception) {
+            android.util.Log.w("AccountStore", "profile save failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    /** Cached account name and photo, readable without a network call. */
+    @Synchronized
+    fun loadProfile(): Account? {
+        val prefs = prefs() ?: return null
+        val iv = prefs.getString(KEY_ACCOUNT_IV, null)
+        val data = prefs.getString(KEY_ACCOUNT_DATA, null)
+        if (iv == null || data == null) return null
+        return try {
+            val text = decrypt(
+                Base64.decode(iv, Base64.NO_WRAP),
+                Base64.decode(data, Base64.NO_WRAP)
+            )
+            val json = JSONObject(text)
+            Account(
+                name = if (json.isNull("name")) null else json.optString("name").takeIf { it.isNotBlank() },
+                photo = if (json.isNull("photo")) null else json.optString("photo").takeIf { it.isNotBlank() }
+            )
+        } catch (e: Exception) {
+            android.util.Log.w("AccountStore", "profile load failed: ${e.javaClass.simpleName}: ${e.message}")
+            prefs.edit().remove(KEY_ACCOUNT_IV).remove(KEY_ACCOUNT_DATA).apply()
+            null
+        }
+    }
+
+    /** Remove the stored cookie and cached profile. */
     @Synchronized
     fun clear() {
         lastSaved = null

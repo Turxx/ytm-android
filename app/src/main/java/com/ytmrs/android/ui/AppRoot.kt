@@ -31,6 +31,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.CircularProgressIndicator
@@ -74,6 +75,25 @@ sealed interface Screen {
 }
 
 @Composable
+private fun ReconnectBanner(onClick: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Text(
+                text = "Your YouTube sign-in needs to be renewed. Your account and local data are kept.",
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                fontSize = 13.sp
+            )
+            TextButton(onClick = onClick) {
+                Text("Reconnect", color = MaterialTheme.colorScheme.onErrorContainer)
+            }
+        }
+    }
+}
+
+@Composable
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 fun AppRoot() {
     val homeVm: HomeViewModel = viewModel()
@@ -90,7 +110,7 @@ fun AppRoot() {
     var nowPlaying by remember { mutableStateOf(false) }
     var askedNotifications by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<com.ytmrs.android.UpdateChecker.UpdateInfo?>(null) }
-    var onboardingDone by remember { mutableStateOf(!OnboardingPrefs.shouldShow(context)) }
+    var onboardingDone by remember { mutableStateOf<Boolean?>(null) }
     var onboardingSpotify by remember { mutableStateOf<SpotifyPlaylist?>(null) }
 
     val notificationPermission = rememberLauncherForActivityResult(
@@ -113,11 +133,11 @@ fun AppRoot() {
         val cookie = SignInResult.take()
         if (result.resultCode == Activity.RESULT_OK && cookie != null) {
             accountVm.signIn(cookie)
-            OnboardingPrefs.setDone(context)
+            scope.launch { OnboardingPrefs.setDone(context) }
             onboardingDone = true
         } else {
             accountVm.notice(
-                if (!onboardingDone) "Sign-in was closed. Try again, or paste cookies from a browser."
+                if (onboardingDone == false) "Sign-in was closed. Try again, or paste cookies from a browser."
                 else "Sign-in was closed. You are still signed out."
             )
         }
@@ -187,6 +207,7 @@ fun AppRoot() {
         if (playbackState.current == null) nowPlaying = false
     }
     LaunchedEffect(Unit) {
+        onboardingDone = !OnboardingPrefs.shouldShow(context)
         updateInfo = com.ytmrs.android.UpdateChecker.check()
     }
 
@@ -210,9 +231,14 @@ fun AppRoot() {
     // Now Playing draws its own background, so skip this copy while it is open.
     val dynamicWall = playbackState.current?.takeIf { !nowPlaying && DynamicBackgroundPrefs.enabled(context) }
 
-    if (!onboardingDone) {
+    val onboardingReady = onboardingDone
+    if (onboardingReady == null) {
+        Box(Modifier.fillMaxSize())
+        return
+    }
+    if (!onboardingReady) {
         val finishWelcome: () -> Unit = {
-            OnboardingPrefs.setDone(context)
+            scope.launch { OnboardingPrefs.setDone(context) }
             onboardingDone = true
             onboardingSpotify = null
         }
@@ -237,11 +263,7 @@ fun AppRoot() {
             } else {
                 WelcomeScreen(
                     onSignInYouTube = onSignIn,
-                    onCookieSignIn = { header ->
-                        accountVm.signIn(header)
-                        finishWelcome()
-                    },
-                    onUseWithoutAccount = { finishWelcome() },
+                    onSkip = { finishWelcome() },
                     onOpenPublicLinkImport = {
                         finishWelcome()
                         backStack.clear()
@@ -319,11 +341,15 @@ fun AppRoot() {
                 }
             }
         ) { padding ->
-            Box(
+            Column(
                 Modifier
                     .fillMaxSize()
                     .padding(padding)
             ) {
+                if (accountVm.state.signedIn && accountVm.state.needsReconnect) {
+                    ReconnectBanner(onClick = onSignIn)
+                }
+                Box(Modifier.fillMaxWidth().weight(1f)) {
                 when (val screen = current) {
                     is Screen.Home -> HomeScreen(homeVm, onOpen = openTarget, onPlay = onPlay)
                     is Screen.Search -> SearchScreen(searchVm, onOpen = openTarget, onPlay = onPlay)
@@ -361,6 +387,7 @@ fun AppRoot() {
                         onPlay = onPlay
                     )
                 }
+                }
             }
         }
         if (nowPlaying && playbackState.current != null) {
@@ -379,15 +406,12 @@ fun AppRoot() {
                 current == Screen.Library || current == Screen.Settings
             val bottomReserved = (if (playbackState.current != null) 64.dp else 0.dp) +
                 (if (onTab) 84.dp else 0.dp) + 8.dp
-            if (companion == "prax") {
-                PraxFloating(playback = playback, bottomReserved = bottomReserved)
-            } else {
-                PandaOverlay(
-                    playback = playback,
-                    nowPlaying = nowPlaying && playbackState.current != null,
-                    bottomReserved = bottomReserved
-                )
-            }
+            PandaOverlay(
+                playback = playback,
+                nowPlaying = nowPlaying && playbackState.current != null,
+                bottomReserved = bottomReserved,
+                companion = companion.orEmpty().ifBlank { "panda" }
+            )
         }
         val pendingUpdate = updateInfo
         val downloadState = updateDownloadState

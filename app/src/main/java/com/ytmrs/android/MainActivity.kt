@@ -6,8 +6,13 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.tooling.preview.Preview
 import com.ytmrs.android.ui.AppRoot
+import com.ytmrs.android.ui.LaunchAnimation
 import com.ytmrs.android.ui.YtmTheme
 
 class MainActivity : ComponentActivity() {
@@ -20,7 +25,12 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             YtmTheme {
-                AppRoot()
+                var launchDone by remember { mutableStateOf(false) }
+                if (launchDone) {
+                    AppRoot()
+                } else {
+                    LaunchAnimation { launchDone = true }
+                }
             }
         }
     }

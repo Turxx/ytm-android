@@ -735,10 +735,15 @@ private fun AppearanceSettingsPage(onBack: () -> Unit) {
             ValueRow(
                 title = "Companion",
                 subtitle = "Pick the helper shown on screen.",
-                value = if (companion == "prax") "Prax" else "Panda",
+                value = when (companion) {
+                    "prax" -> "Prax"
+                    "cat" -> "Cat"
+                    else -> "Panda"
+                },
                 options = listOf(
                     SettingsOption("panda", "Panda"),
-                    SettingsOption("prax", "Prax (classic)")
+                    SettingsOption("cat", "Cat"),
+                    SettingsOption("prax", "Prax")
                 ),
                 selectedValue = companion,
                 onSelect = { value ->
@@ -746,7 +751,7 @@ private fun AppearanceSettingsPage(onBack: () -> Unit) {
                 }
             )
             SwitchRow(
-                title = "Show panda",
+                title = "Show companion",
                 subtitle = "Turn the companion off to hide it fully.",
                 checked = showPanda,
                 onChange = { on ->

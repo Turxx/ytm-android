@@ -23,8 +23,8 @@ android {
         applicationId 'com.ytmrs.android'
         minSdk 23
         targetSdk 34
-        versionCode 27
-        versionName '1.7.11'
+        versionCode 28
+        versionName '1.7.12'
 
         ndk {
             // Universal APK: 64-bit and 32-bit ARM, plus x86 for emulators.
@@ -101,6 +101,9 @@ dependencies {
     implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4'
     implementation 'androidx.navigation:navigation-compose:2.8.0'
     implementation 'io.coil-kt:coil-compose:2.7.0'
+
+    // Chrome Custom Tab for Spotify OAuth login.
+    implementation 'androidx.browser:browser:1.8.0'
 
     // Album art colors for the Now Playing background.
     implementation 'androidx.palette:palette:1.0.0'
