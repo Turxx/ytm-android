@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the Rust core for Android and regenerate the Kotlin bindings.
-# Requires: rustup with the aarch64-linux-android and x86_64-linux-android
-# targets, cargo-ndk, and Android NDK r27+.
+# Requires: rustup with the aarch64-linux-android, armv7-linux-androideabi,
+# i686-linux-android and x86_64-linux-android targets, cargo-ndk, and Android NDK r27+.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,8 +19,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
     --language kotlin \
     --out-dir "$APP_JAVA")
 
-# 2. Cross-compile the core for the two Android ABIs.
-(cd "$CORE" && cargo ndk -t arm64-v8a -t x86_64 -o "$JNI_LIBS" build --release --lib)
+# 2. Cross-compile the core for all four Android ABIs (universal APK).
+(cd "$CORE" && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86 -t x86_64 -o "$JNI_LIBS" build --release --lib)
 
 echo "Core built. Bindings: $APP_JAVA/com/ytmrs/core"
-ls -la "$JNI_LIBS"/arm64-v8a/libytm_core.so "$JNI_LIBS"/x86_64/libytm_core.so
+ls -la "$JNI_LIBS"/arm64-v8a/libytm_core.so "$JNI_LIBS"/armeabi-v7a/libytm_core.so \
+    "$JNI_LIBS"/x86/libytm_core.so "$JNI_LIBS"/x86_64/libytm_core.so
