@@ -23,8 +23,8 @@ android {
         applicationId 'com.ytmrs.android'
         minSdk 23
         targetSdk 34
-        versionCode 26
-        versionName '1.7.10'
+        versionCode 27
+        versionName '1.7.11'
 
         ndk {
             // Universal APK: 64-bit and 32-bit ARM, plus x86 for emulators.

@@ -72,6 +72,12 @@ data class PlaybackState(
     val videoMode: Boolean = false,
     /** Video picture height when the video is showing; 0 when only audio plays. */
     val videoHeight: Int = 0,
+    /** Video picture width when known; 0 when unknown. */
+    val videoWidth: Int = 0,
+    /** Largest video height the current video offers; 0 when none. */
+    val videoMaxHeight: Int = 0,
+    /** Buffered position in ms. */
+    val bufferedMs: Long = 0,
     /** Where the queue started, for "Playing from ...". */
     val source: String = "Your queue",
     /** Real audio format from the current stream, for the output sheet. */
@@ -137,6 +143,8 @@ class PlaybackManager private constructor(app: Context) {
     /** Video mode: play the picture of remote songs. */
     private var videoMode = false
     private var videoHeight = 0
+    private var videoWidth = 0
+    private var videoMaxHeight = 0
     /** Stream URLs resolved early for the next song. */
     private var prefetchJob: Job? = null
     private val streamCache = HashMap<String, CachedStream>()
@@ -596,9 +604,14 @@ class PlaybackManager private constructor(app: Context) {
             durationMs = (track.duration?.toLong() ?: 0L) * 1000,
             error = null,
             videoMode = videoMode,
-            videoHeight = 0
+            videoHeight = 0,
+            videoWidth = 0,
+            videoMaxHeight = 0,
+            bufferedMs = 0
         )
         videoHeight = 0
+        videoWidth = 0
+        videoMaxHeight = 0
         resolveJob = scope.launch {
             try {
                 if (LocalLibrary.isLocal(track.id)) {
@@ -690,7 +703,9 @@ class PlaybackManager private constructor(app: Context) {
             durationMs = durationMs,
             error = null,
             videoMode = false,
-            videoHeight = 0
+            videoHeight = 0,
+            videoWidth = 0,
+            videoMaxHeight = 0
         )
         player.setMediaItem(item)
         player.prepare()
@@ -709,6 +724,19 @@ class PlaybackManager private constructor(app: Context) {
         publish()
         maybeAutoplay(track)
         prefetchNext()
+    }
+
+    /** Retry the current song, keeping the playhead. Used by the fullscreen error state. */
+    fun retryPlayback() {
+        val track = playQueue.getOrNull(index) ?: return
+        if (player.mediaItemCount > 0) {
+            resumeMs = player.currentPosition.coerceAtLeast(0L)
+            resumeTrackId = track.id
+        } else if (state.positionMs > 0) {
+            resumeMs = state.positionMs
+            resumeTrackId = track.id
+        }
+        resolveAndPlay()
     }
 
     /** Turn video on or off for the current remote song, keeping the playhead. */
@@ -833,6 +861,8 @@ class PlaybackManager private constructor(app: Context) {
         }
         val durationMs = video.durationMs.toLong().takeIf { it > 0L } ?: state.durationMs
         videoHeight = video.height.toInt()
+        videoWidth = 0
+        videoMaxHeight = videoHeight
         state = state.copy(
             loading = false,
             buffering = true,
@@ -840,7 +870,9 @@ class PlaybackManager private constructor(app: Context) {
             durationMs = durationMs,
             error = null,
             videoMode = true,
-            videoHeight = videoHeight
+            videoHeight = videoHeight,
+            videoWidth = 0,
+            videoMaxHeight = videoMaxHeight
         )
         player.setMediaSource(source)
         player.prepare()
@@ -899,7 +931,9 @@ class PlaybackManager private constructor(app: Context) {
             durationMs = durationMs,
             error = null,
             videoMode = true,
-            videoHeight = videoHeight
+            videoHeight = videoHeight,
+            videoWidth = 0,
+            videoMaxHeight = videoHeight
         )
         player.setMediaSource(source)
         player.prepare()
@@ -923,6 +957,8 @@ class PlaybackManager private constructor(app: Context) {
     /** Play a song from the phone (MediaStore or a SAF folder). */
     private fun playLocal(track: Track) {
         currentHls = false
+        videoWidth = 0
+        videoMaxHeight = 0
         val uri = LocalLibrary.uriFor(context, track.id)
         if (uri == null) {
             state = state.copy(
@@ -947,6 +983,8 @@ class PlaybackManager private constructor(app: Context) {
             .build()
         videoMode = false
         videoHeight = 0
+        videoWidth = 0
+        videoMaxHeight = 0
         state = state.copy(
             loading = false,
             buffering = true,
@@ -954,7 +992,9 @@ class PlaybackManager private constructor(app: Context) {
             durationMs = durationMs,
             error = null,
             videoMode = false,
-            videoHeight = 0
+            videoHeight = 0,
+            videoWidth = 0,
+            videoMaxHeight = 0
         )
         player.setMediaItem(item)
         player.prepare()
@@ -1003,6 +1043,8 @@ class PlaybackManager private constructor(app: Context) {
             .build()
         videoMode = false
         videoHeight = 0
+        videoWidth = 0
+        videoMaxHeight = 0
         state = state.copy(
             loading = false,
             buffering = true,
@@ -1010,7 +1052,9 @@ class PlaybackManager private constructor(app: Context) {
             durationMs = (track.duration?.toLong() ?: 0L) * 1000,
             error = null,
             videoMode = false,
-            videoHeight = 0
+            videoHeight = 0,
+            videoWidth = 0,
+            videoMaxHeight = 0
         )
         val http = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
@@ -1073,12 +1117,16 @@ class PlaybackManager private constructor(app: Context) {
         }
         val durationMs = stream.durationMs.toLong().takeIf { it > 0 } ?: state.durationMs
         videoHeight = 0
+        videoWidth = 0
+        videoMaxHeight = 0
         state = state.copy(
             loading = false,
             buffering = true,
             playing = false,
             durationMs = durationMs,
-            videoHeight = 0
+            videoHeight = 0,
+            videoWidth = 0,
+            videoMaxHeight = 0
         )
         player.setMediaSource(source)
         player.prepare()
@@ -1253,8 +1301,24 @@ class PlaybackManager private constructor(app: Context) {
             val fmt = player.videoFormat
             if (fmt != null && fmt.sampleMimeType?.startsWith("video/") == true && fmt.height > 0) {
                 videoHeight = fmt.height
+                if (fmt.width > 0) videoWidth = fmt.width
             }
+            var maxHeight = videoHeight
+            val tracks = player.currentTracks
+            for (group in tracks.groups) {
+                if (group.type != C.TRACK_TYPE_VIDEO) continue
+                for (i in 0 until group.length) {
+                    val h = group.getTrackFormat(i).height
+                    if (h > maxHeight) maxHeight = h
+                }
+            }
+            videoMaxHeight = maxHeight
+        } else {
+            videoHeight = 0
+            videoWidth = 0
+            videoMaxHeight = 0
         }
+        val buffered = if (player.mediaItemCount > 0) player.bufferedPosition.coerceAtLeast(0L) else 0L
         state = state.copy(
             queue = playQueue,
             index = index,
@@ -1264,11 +1328,14 @@ class PlaybackManager private constructor(app: Context) {
             buffering = player.playbackState == Player.STATE_BUFFERING,
             positionMs = player.currentPosition.coerceAtLeast(0),
             durationMs = duration,
+            bufferedMs = buffered,
             volume = player.volume,
             autoplay = autoplay,
             autoplayIndex = autoStartIndex,
             videoMode = videoMode,
             videoHeight = videoHeight,
+            videoWidth = videoWidth,
+            videoMaxHeight = videoMaxHeight,
             source = queueSource,
             audioInfo = audioLabel
         )
@@ -1372,8 +1439,9 @@ class PlaybackManager private constructor(app: Context) {
             while (isActive) {
                 val position = player.currentPosition.coerceAtLeast(0)
                 val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: state.durationMs
-                if (state.positionMs != position || state.durationMs != duration) {
-                    state = state.copy(positionMs = position, durationMs = duration)
+                val buffered = if (player.mediaItemCount > 0) player.bufferedPosition.coerceAtLeast(0L) else 0L
+                if (state.positionMs != position || state.durationMs != duration || state.bufferedMs != buffered) {
+                    state = state.copy(positionMs = position, durationMs = duration, bufferedMs = buffered)
                 }
                 persist()
                 delay(500)

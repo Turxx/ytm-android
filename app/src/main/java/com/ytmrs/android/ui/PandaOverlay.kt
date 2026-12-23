@@ -262,7 +262,7 @@ fun PandaOverlay(
     val pos = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
     var placed by remember { mutableStateOf(false) }
     val edgeSide = 1 // 1 = right edge, -1 = left edge
-    var clingY by remember { mutableFloatStateOf(Float.NaN) }
+    var clingY by remember { mutableStateOf(Float.NaN) }
     var timelineStandX by remember { mutableFloatStateOf(-1f) }
     var userPos by remember { mutableStateOf<Offset?>(null) }
     var dragging by remember { mutableStateOf(false) }
@@ -363,9 +363,13 @@ fun PandaOverlay(
                     timelineStandX = timelineStandX.coerceIn(minX, maxX)
                     return Offset(timelineStandX, timelineY())
                 }
-                if (clingY.isNaN()) clingY = topPx + spanY * 0.52f
-                clingY = clingY.coerceIn(topPx, bottomPx)
-                return Offset(edgeX, clingY)
+                // Resolve through a local value: a NaN-initialized snapshot float can
+                // fail to update on older Android releases.
+                val currentClingY = clingY
+                val resolvedClingY = (if (currentClingY.isNaN()) topPx + spanY * 0.52f else currentClingY)
+                    .coerceIn(topPx, bottomPx)
+                clingY = resolvedClingY
+                return Offset(edgeX, resolvedClingY)
             }
 
             fun baseState(): PandaState =

@@ -161,6 +161,8 @@ fun LibraryScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val account = accountVm.state
+    val downloadedForActions by DownloadManager.items.collectAsState()
+    val localTracksForActions = LocalLibrary.tracks
 
     var tab by remember { mutableIntStateOf(LibraryUiPrefs.loadTab(context)) }
     var source by remember { mutableIntStateOf(LibraryUiPrefs.loadSource(context)) }
@@ -319,15 +321,24 @@ fun LibraryScreen(
                 onSelectField = { sortField = it },
                 onToggleAsc = { sortAsc = !sortAsc }
             )
-            IconButton(onClick = {
-                // shuffle handled by page; stateless placeholder
-            }) {
-                Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle")
+            val actionTracks = currentSongsForSelection(context, source, tab, libraryVm, query, sortField, sortAsc)
+            IconButton(
+                onClick = {
+                    val tracks = currentSongsForSelection(context, source, tab, libraryVm, query, sortField, sortAsc)
+                    if (tracks.isNotEmpty()) onPlay(tracks.shuffled(), 0)
+                },
+                enabled = actionTracks.isNotEmpty()
+            ) {
+                Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle library")
             }
-            IconButton(onClick = {
-                // play handled by page
-            }) {
-                Icon(Icons.Default.PlayArrow, contentDescription = "Play")
+            IconButton(
+                onClick = {
+                    val tracks = currentSongsForSelection(context, source, tab, libraryVm, query, sortField, sortAsc)
+                    if (tracks.isNotEmpty()) onPlay(tracks, 0)
+                },
+                enabled = actionTracks.isNotEmpty()
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = "Play library")
             }
             Spacer(Modifier.weight(1f))
         }
@@ -873,7 +884,60 @@ private fun currentSongsForSelection(
     sortField: LibrarySortField,
     sortAsc: Boolean
 ): List<Track> {
-    if (tab != LibTab.SONGS.ordinal) return emptyList()
+    if (tab != LibTab.SONGS.ordinal) {
+        val q = query.trim()
+        val localRaw = LocalLibrary.tracks.filter { it.durationMs >= 30000 }
+        val localFiltered = if (q.isBlank()) localRaw else localRaw.filter {
+            it.title.contains(q, true) || it.artist.contains(q, true) || it.album.contains(q, true)
+        }
+        val downloads = DownloadManager.items.value.map { it.track }
+        val downloadsFiltered = if (q.isBlank()) downloads else downloads.filter {
+            it.title.contains(q, true) || it.artists.any { a -> a.name.contains(q, true) }
+        }
+        return when (LibSource.values()[source]) {
+            LibSource.YOUTUBE -> emptyList()
+            LibSource.LOCAL -> when (LibTab.values()[tab]) {
+                LibTab.PLAYLISTS -> localFiltered
+                    .groupBy { it.folder.ifBlank { "Music" } }
+                    .toList().sortedBy { it.first.lowercase() }
+                    .flatMap { g -> g.second.map { LocalLibrary.toTrack(it) } }
+                LibTab.ALBUMS -> localFiltered
+                    .groupBy { it.album + "\u0000" + it.artist }
+                    .toList().sortedBy { it.second.first().album.lowercase() }
+                    .flatMap { g -> g.second.map { LocalLibrary.toTrack(it) } }
+                LibTab.ARTISTS -> localFiltered
+                    .groupBy { it.artist.ifBlank { "Unknown artist" } }
+                    .toList().sortedBy { it.first.lowercase() }
+                    .flatMap { g -> g.second.map { LocalLibrary.toTrack(it) } }
+                LibTab.SONGS -> emptyList()
+            }
+            LibSource.DOWNLOADED -> when (LibTab.values()[tab]) {
+                LibTab.PLAYLISTS -> downloadsFiltered
+                LibTab.ALBUMS -> downloadsFiltered
+                    .groupBy { it.album?.name?.takeIf { n -> n.isNotBlank() } ?: "Unknown album" }
+                    .toList().sortedBy { it.first.lowercase() }
+                    .flatMap { it.second }
+                LibTab.ARTISTS -> downloadsFiltered
+                    .groupBy { it.artists.firstOrNull()?.name?.takeIf { n -> n.isNotBlank() } ?: "Unknown artist" }
+                    .toList().sortedBy { it.first.lowercase() }
+                    .flatMap { it.second }
+                LibTab.SONGS -> emptyList()
+            }
+            LibSource.ALL -> {
+                val result = mutableListOf<Track>()
+                for (p in ImportedPlaylists.load(context)) {
+                    val tracks = if (q.isBlank()) p.tracks else p.tracks.filter {
+                        it.title.contains(q, true) || it.artists.any { a -> a.name.contains(q, true) }
+                    }
+                    result.addAll(tracks)
+                }
+                val folders = localFiltered.groupBy { it.folder.ifBlank { "Music" } }
+                    .toList().sortedBy { it.first.lowercase() }
+                for (g in folders) result.addAll(g.second.map { LocalLibrary.toTrack(it) })
+                result
+            }
+        }
+    }
     return when (LibSource.values()[source]) {
         LibSource.YOUTUBE -> {
             val tracks = (libraryVm.state as? LoadState.Ready)?.value

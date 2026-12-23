@@ -1,8 +1,11 @@
 package com.ytmrs.android.ui
 
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
+import android.view.OrientationEventListener
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -89,6 +92,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -205,6 +209,9 @@ fun NowPlayingScreen(
     val state = playback.state
     val track = state.current ?: return
     val context = LocalContext.current
+    val activity = context.findActivity()
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val scope = rememberCoroutineScope()
     val jam by JamManager.state.collectAsState()
     val downloads by DownloadManager.items.collectAsState()
@@ -223,6 +230,9 @@ fun NowPlayingScreen(
     var showSources by remember { mutableStateOf(false) }
     var showQuality by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
+    var originalOrientation by remember { mutableStateOf<Int?>(null) }
+    var suppressLandscapeFullscreen by remember { mutableStateOf(false) }
+    var portraitHold by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
 
@@ -298,18 +308,79 @@ fun NowPlayingScreen(
         }
     }
 
+    val verticalVideo = state.videoWidth > 0 && state.videoHeight > state.videoWidth
+    val exitFullscreen: () -> Unit = {
+        fullscreen = false
+        suppressLandscapeFullscreen = true
+        portraitHold = true
+        // Show the unchanged portrait Now Playing screen, even while the phone is sideways.
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
     BackHandler {
-        if (fullscreen) fullscreen = false
+        if (fullscreen) exitFullscreen()
         else if (queueOpen) queueOpen = false
         else onCollapse()
     }
-    LaunchedEffect(state.videoHeight) { if (state.videoHeight == 0) fullscreen = false }
-    val videoFullscreen = fullscreen && state.videoHeight > 0
-    LaunchedEffect(videoFullscreen) { VideoFullscreenState.active = videoFullscreen }
+    // After leaving fullscreen, hold portrait only until the phone is upright again.
+    // Then the original orientation comes back, so landscape rotation opens fullscreen again.
+    DisposableEffect(portraitHold, activity) {
+        var listener: OrientationEventListener? = null
+        if (portraitHold && activity != null) {
+            listener = object : OrientationEventListener(context) {
+                override fun onOrientationChanged(orientation: Int) {
+                    if (orientation == ORIENTATION_UNKNOWN) return
+                    val delta = minOf(
+                        orientation,
+                        360 - orientation,
+                        kotlin.math.abs(orientation - 180)
+                    )
+                    if (delta <= 45) {
+                        val orig = originalOrientation
+                        if (orig != null) activity.requestedOrientation = orig
+                        portraitHold = false
+                    }
+                }
+            }
+            if (listener.canDetectOrientation()) {
+                listener.enable()
+            } else {
+                val orig = originalOrientation
+                if (orig != null) activity.requestedOrientation = orig
+                portraitHold = false
+            }
+        }
+        onDispose { listener?.disable() }
+    }
+    // Landscape rotation during video opens the separate fullscreen player.
+    LaunchedEffect(isLandscape, state.videoHeight, suppressLandscapeFullscreen) {
+        if (!isLandscape) {
+            suppressLandscapeFullscreen = false
+        } else if (state.videoHeight > 0 && !suppressLandscapeFullscreen && !fullscreen) {
+            fullscreen = true
+        }
+    }
+    // Fullscreen button works with auto-rotate off. Vertical videos stay in portrait.
+    LaunchedEffect(fullscreen, state.videoHeight, verticalVideo) {
+        if (!fullscreen) return@LaunchedEffect
+        val act = activity ?: return@LaunchedEffect
+        if (originalOrientation == null) originalOrientation = act.requestedOrientation
+        if (state.videoHeight <= 0) return@LaunchedEffect
+        if (verticalVideo) {
+            if (act.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+        } else if (!isLandscape) {
+            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+    LaunchedEffect(fullscreen) { VideoFullscreenState.active = fullscreen }
     DisposableEffect(Unit) {
         onDispose {
             PandaTimelineState.bounds = null
             VideoFullscreenState.active = false
+            val act = activity
+            val orig = originalOrientation
+            if (act != null && orig != null) act.requestedOrientation = orig
         }
     }
 
@@ -488,8 +559,8 @@ fun NowPlayingScreen(
         }
     }
 
-    if (fullscreen && state.videoHeight > 0) {
-        FullscreenVideo(playback = playback, track = track, onExit = { fullscreen = false })
+    if (fullscreen) {
+        FullscreenVideo(playback = playback, track = track, onExit = exitFullscreen)
     }
     if (showOutput) {
         OutputSheet(playback = playback, onDismiss = { showOutput = false })
