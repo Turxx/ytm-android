@@ -1,7 +1,6 @@
 package com.ytmrs.android.ui
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
 import android.content.Intent
 import android.os.Bundle
@@ -10,29 +9,11 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.ui.geometry.Offset as ComposeOffset
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -56,7 +37,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -69,42 +49,24 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.window.Dialog
-import kotlin.math.roundToInt
-import kotlin.random.Random
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.ytmrs.android.CoreClient
-import com.ytmrs.android.RecentStore
 import com.ytmrs.android.downloads.DownloadedTrack
 import com.ytmrs.android.downloads.DownloadManager
 import com.ytmrs.android.jam.JamManager
 import com.ytmrs.android.jellyfin.JellyfinStore
 import com.ytmrs.android.local.LocalLibrary
+import com.ytmrs.android.playback.Autoplay
 import com.ytmrs.android.playback.PlaybackManager
 import com.ytmrs.core.SearchFilter
 import com.ytmrs.core.Track
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Small companion that dances with the music, suggests the next song and takes
@@ -132,14 +94,14 @@ fun CompanionBar(
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
 
-    // New song: find three more songs from the same artist and show them only.
+    // New song: ask autoplay for three fitting songs.
     LaunchedEffect(track.id) {
         suggestions = emptyList()
         loadingSuggestions = true
         listening = false
         message = ""
         val found = runCatching {
-            sameArtistTracks(context.applicationContext, track, playback.state.queue)
+            Autoplay.recommend(context.applicationContext, track, playback.state.queue).take(3)
         }.getOrDefault(emptyList())
         suggestions = found
         loadingSuggestions = false
@@ -165,6 +127,7 @@ fun CompanionBar(
                             message = "Playing ${found.title}!"
                             suggestions = emptyList()
                         }
+                        onClose()
                     } else {
                         message = "I could not find \"$q\". Try another name."
                     }
@@ -512,46 +475,6 @@ fun CompanionBar(
     }
 }
 
-/** Up to three other songs whose artist list shares an artist with [current]. */
-private suspend fun sameArtistTracks(
-    context: Context,
-    current: Track,
-    queue: List<Track>
-): List<Track> {
-    val names = current.artists.map { it.name.trim() }.filter { it.isNotBlank() }
-    if (names.isEmpty()) return emptyList()
-    val out = LinkedHashMap<String, Track>()
-    fun nameMatch(a: String, b: String): Boolean {
-        if (a.equals(b, ignoreCase = true)) return true
-        if (a.length < 4 || b.length < 4) return false
-        return a.contains(b, ignoreCase = true) || b.contains(a, ignoreCase = true)
-    }
-    fun matches(t: Track): Boolean = t.artists.any { a ->
-        val an = a.name.trim()
-        an.isNotEmpty() && names.any { n -> nameMatch(an, n) }
-    }
-    fun add(t: Track) {
-        if (t.id != current.id && matches(t)) out.putIfAbsent(t.id, t)
-    }
-    queue.forEach(::add)
-    withContext(Dispatchers.IO) {
-        runCatching { RecentStore.load(context) }.getOrDefault(emptyList())
-    }.forEach(::add)
-    LocalLibrary.tracks.map { LocalLibrary.toTrack(it) }.forEach(::add)
-    if (out.size < 3) {
-        val found = runCatching {
-            CoreClient.io { search("${names.first()} songs", SearchFilter.SONGS) }.tracks
-        }.getOrDefault(emptyList())
-        found.forEach(::add)
-    }
-    if (out.size < 3) {
-        val found = runCatching {
-            CoreClient.io { search(names.first(), SearchFilter.SONGS) }.tracks
-        }.getOrDefault(emptyList())
-        found.forEach(::add)
-    }
-    return out.values.take(3)
-}
 
 @Composable
 private fun CompanionIconButton(

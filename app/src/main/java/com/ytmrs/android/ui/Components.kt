@@ -147,10 +147,11 @@ fun ThumbImage(
     thumbs: List<Thumb>,
     modifier: Modifier = Modifier,
     round: Boolean = false,
-    minPx: Int = 240
+    minPx: Int = 240,
+    cornerRadius: Dp = 8.dp
 ) {
     val url = remember(thumbs, minPx) { thumbUrl(thumbs, minPx) }
-    val shape = if (round) CircleShape else RoundedCornerShape(8.dp)
+    val shape = if (round) CircleShape else RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
             .clip(shape)
@@ -182,13 +183,23 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 fun TrackRow(
     track: Track,
     index: Int? = null,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    glassRow: Boolean = false,
+    modifier: Modifier = Modifier
 ) {
+    val useGlass = glassRow || isGlassTheme()
+    val shape = RoundedCornerShape(18.dp)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .then(if (useGlass) Modifier.glassRow(shape) else Modifier)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(
+                start = if (useGlass) 10.dp else 16.dp,
+                end = if (useGlass) 12.dp else 16.dp,
+                top = if (useGlass) 8.dp else 6.dp,
+                bottom = if (useGlass) 8.dp else 6.dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (index != null) {
@@ -257,9 +268,17 @@ fun TrackRow(
 fun CardItem(
     card: Card,
     modifier: Modifier = Modifier,
+    glassCard: Boolean = true,
     onClick: () -> Unit
 ) {
-    Column(modifier = modifier.clickable(onClick = onClick)) {
+    val glass = glassCard && isGlassTheme()
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        modifier = modifier
+            .then(if (glass) Modifier.glassRow(shape, strong = true) else Modifier)
+            .clickable(onClick = onClick)
+            .padding(if (glass) 8.dp else 0.dp)
+    ) {
         ThumbImage(
             thumbs = card.thumbs,
             modifier = Modifier
@@ -296,17 +315,20 @@ fun CardRow(
     cards: List<Card>,
     onOpen: (com.ytmrs.core.Target) -> Unit,
     modifier: Modifier = Modifier,
-    cardWidth: Dp = 148.dp
+    cardWidth: Dp = 148.dp,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
+    glassCards: Boolean = true
 ) {
     LazyRow(
         modifier = modifier.fillMaxWidth(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+        contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         items(cards) { card ->
             CardItem(
                 card = card,
                 modifier = Modifier.width(cardWidth),
+                glassCard = glassCards,
                 onClick = { onOpen(card.target) }
             )
         }
@@ -316,12 +338,17 @@ fun CardRow(
 @Composable
 fun BigSongCard(
     track: Track,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val glass = isGlassTheme()
+    val shape = RoundedCornerShape(20.dp)
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(176.dp)
+            .then(if (glass) Modifier.glassRow(shape, strong = true) else Modifier)
             .clickable(onClick = onClick)
+            .padding(if (glass) 8.dp else 0.dp)
     ) {
         ThumbImage(
             thumbs = track.thumbs,

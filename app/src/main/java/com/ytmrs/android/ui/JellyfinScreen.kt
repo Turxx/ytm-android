@@ -225,11 +225,14 @@ fun JellyfinScreen(playback: PlaybackManager, onBack: () -> Unit) {
                 if (songs.isNotEmpty()) {
                     LazyColumn(Modifier.fillMaxSize()) {
                         itemsIndexed(songs, key = { _, t -> t.id }) { i, track ->
+                            val glass = isGlassTheme()
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(horizontal = if (glass) 10.dp else 0.dp, vertical = 3.dp)
+                                    .then(if (glass) Modifier.glassRow(RoundedCornerShape(18.dp)) else Modifier)
                                     .clickable { playback.play(songs, i, "Jellyfin") }
-                                    .padding(vertical = 6.dp),
+                                    .padding(horizontal = if (glass) 10.dp else 16.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 ThumbImage(track.thumbs, Modifier.size(46.dp), minPx = 120)

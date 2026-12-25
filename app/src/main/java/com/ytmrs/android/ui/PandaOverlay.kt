@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
@@ -88,7 +89,6 @@ import com.ytmrs.android.playback.PlaybackManager
 import com.ytmrs.android.transfer.ImportedPlaylists
 import com.ytmrs.core.SearchFilter
 import com.ytmrs.core.Track
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -161,11 +161,22 @@ fun PandaOverlay(
     nowPlaying: Boolean,
     bottomReserved: Dp = 140.dp,
     companion: String = "panda",
+    /** The queue sheet is open: slide the mascot off the screen edge. */
+    sheetOpen: Boolean = false,
+    /** Detail pages: stay on the screen edge inside the hero band, never across rows. */
+    edgeOnly: Boolean = false,
+    /** Hide the mascot while the detail page hero is scrolled away. */
+    hidden: Boolean = false,
+    /** Hero band bottom, measured from below the status bar. */
+    edgeBandBottom: Dp = 210.dp,
+    /** Search page: dock on the mini player, fixed and clear of the list. */
+    searchDock: Boolean = false,
 ) {
     val context = LocalContext.current
     val playbackState = playback.state
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val keyboardOpen = WindowInsets.ime.getBottom(density) > 0
 
     val owner = LocalLifecycleOwner.current
     var resumed by remember {
@@ -209,7 +220,7 @@ fun PandaOverlay(
     val morning = hour in 5..11
     val greetingText = remember { greetingFor(hour) }
     var speech by remember { mutableStateOf<PandaSpeech?>(PandaSpeech.Greeting(greetingText)) }
-    var askDeferred by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
+    var askOpen by remember { mutableStateOf(false) }
     LaunchedEffect(speech) {
         val current = speech
         if (current is PandaSpeech.Greeting) {
@@ -217,21 +228,26 @@ fun PandaOverlay(
             if (speech == current) speech = null
         }
     }
-    // Hide the ask bubble as soon as playback starts.
+    // Hide the bubble and the ask dialog while the queue sheet is open.
+    LaunchedEffect(sheetOpen) {
+        if (sheetOpen) {
+            askOpen = false
+            speech = null
+        }
+    }
+    // Close the suggestions dialog when a song starts or changes.
     LaunchedEffect(playbackState.playing, playbackState.current?.id) {
-        if (playbackState.playing && speech is PandaSpeech.Ask) {
-            askDeferred?.complete(Unit)
+        if (playbackState.playing) {
+            askOpen = false
+            if (speech is PandaSpeech.Ask) speech = null
         }
     }
 
-    val dismissSpeech: () -> Unit = {
-        val pending = askDeferred
-        if (pending != null) pending.complete(Unit) else speech = null
-    }
+    val dismissSpeech: () -> Unit = { speech = null }
     var showPlaylistFor by remember { mutableStateOf<Track?>(null) }
     val pickTrack: (Track) -> Unit = { track ->
-        val pending = askDeferred
-        if (pending != null) pending.complete(Unit) else speech = null
+        speech = null
+        askOpen = false
         scope.launch {
             if (JamManager.isGuest()) {
                 JamManager.requestAdd(track, next = true)
@@ -262,12 +278,15 @@ fun PandaOverlay(
     var pandaState by remember { mutableStateOf(PandaState.CLINGING) }
     val pos = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
     var placed by remember { mutableStateOf(false) }
-    val edgeSide = 1 // 1 = right edge, -1 = left edge
+    // Glass: cling to the left edge so toggles and song durations stay clear.
+    val glassCompanion = LocalThemeStyle.current == AppThemeStyle.GLASS
+    val edgeSide = if (glassCompanion && !nowPlaying) -1 else 1 // 1 = right edge, -1 = left edge
     var clingY by remember { mutableStateOf(Float.NaN) }
     var timelineStandX by remember { mutableFloatStateOf(-1f) }
     var userPos by remember { mutableStateOf<Offset?>(null) }
     var dragging by remember { mutableStateOf(false) }
-    val askActive = rememberUpdatedState(askDeferred != null)
+    LaunchedEffect(searchDock) { if (searchDock) userPos = null }
+    val askActive = rememberUpdatedState(askOpen)
     val events = remember { Channel<PandaEvent>(Channel.UNLIMITED) }
 
     // Player signals always collect while the panda is enabled.
@@ -305,6 +324,7 @@ fun PandaOverlay(
         // Wait for the seek bar to report its place on the first frame.
         return
     }
+    if (hidden || (searchDock && keyboardOpen)) return
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wPx = constraints.maxWidth.toFloat()
@@ -314,21 +334,48 @@ fun PandaOverlay(
         val bottomInsetPx = safe.getBottom(density).toFloat()
         val marginPx = with(density) { 4.dp.toPx() }
         val gapPx = with(density) { 5.dp.toPx() }
-        val sizeDp = if (nowPlaying) 72.dp else 84.dp
+        val sizeDp = if (nowPlaying) 72.dp else if (searchDock) 54.dp else 84.dp
         val sizePx = with(density) { sizeDp.toPx() }
         val reservedPx = with(density) { bottomReserved.toPx() }
         val topPx = topInsetPx + marginPx
         val bottomPx = (hPx - bottomInsetPx - reservedPx - marginPx - sizePx).coerceAtLeast(topPx)
         val spanY = (bottomPx - topPx).coerceAtLeast(1f)
+        // Detail pages: allowed band on the edge, below the back button and
+        // inside the hero image area.
+        val allowedBottomPx = if (edgeOnly) {
+            (topInsetPx + with(density) { edgeBandBottom.toPx() }).coerceAtMost(bottomPx)
+        } else bottomPx
+        val allowedTopPx = if (edgeOnly) {
+            (topInsetPx + with(density) { 64.dp.toPx() }).coerceAtMost(allowedBottomPx)
+        } else topPx
         val edgeOverlap = sizePx * 0.135f
         val edgeLeftX = -edgeOverlap
         val edgeRightX = wPx - sizePx + edgeOverlap
         val edgeX = if (edgeSide < 0) edgeLeftX else edgeRightX
+        // Fully off the screen edge, so the mascot never covers the queue sheet.
+        val hiddenX = if (edgeSide < 0) -(sizePx + with(density) { 24.dp.toPx() })
+        else wPx + with(density) { 24.dp.toPx() }
 
-        LaunchedEffect(motionEnabled, resumed, nowPlaying, wPx, hPx, topPx, bottomPx, userPos, dragging) {
+        LaunchedEffect(
+            motionEnabled, resumed, nowPlaying, wPx, hPx, topPx, bottomPx, userPos, dragging,
+            sheetOpen, hiddenX, edgeOnly, allowedTopPx, allowedBottomPx, edgeX, searchDock
+        ) {
             if (dragging) return@LaunchedEffect
             val onTimeline = nowPlaying
             val groundY = bottomPx
+
+            if (sheetOpen) {
+                val hidden = Offset(hiddenX, pos.value.y.coerceIn(topPx, bottomPx))
+                if (!motionEnabled || !resumed) {
+                    pos.snapTo(hidden)
+                } else {
+                    pandaState = PandaState.CLIMBING_DOWN
+                    pos.animateTo(hidden, tween(260, easing = FastOutSlowInEasing))
+                }
+                pandaState = PandaState.CLINGING
+                placed = true
+                return@LaunchedEffect
+            }
 
             if (onTimeline) {
                 var guard = 0
@@ -351,8 +398,10 @@ fun PandaOverlay(
             }
 
             fun basePos(): Offset {
+                if (searchDock) return Offset(((wPx - sizePx) / 2f).coerceAtLeast(0f), bottomPx)
                 val up = userPos
                 if (up != null) {
+                    if (edgeOnly) return Offset(edgeX, up.y.coerceIn(allowedTopPx, allowedBottomPx))
                     return Offset(
                         up.x.coerceIn(0f, (wPx - sizePx).coerceAtLeast(0f)),
                         up.y.coerceIn(topPx, bottomPx)
@@ -367,8 +416,10 @@ fun PandaOverlay(
                 // Resolve through a local value: a NaN-initialized snapshot float can
                 // fail to update on older Android releases.
                 val currentClingY = clingY
-                val resolvedClingY = (if (currentClingY.isNaN()) topPx + spanY * 0.52f else currentClingY)
-                    .coerceIn(topPx, bottomPx)
+                val bandSpan = (allowedBottomPx - allowedTopPx).coerceAtLeast(1f)
+                val resolvedClingY = (
+                    if (currentClingY.isNaN()) allowedTopPx + bandSpan * 0.52f else currentClingY
+                ).coerceIn(allowedTopPx, allowedBottomPx)
                 clingY = resolvedClingY
                 return Offset(edgeX, resolvedClingY)
             }
@@ -415,10 +466,8 @@ fun PandaOverlay(
 
             suspend fun maybeAsk() {
                 pandaState = PandaState.ASKING
-                val pending = CompletableDeferred<Unit>()
-                askDeferred = pending
-                pending.await()
-                if (askDeferred === pending) askDeferred = null
+                askOpen = true
+                while (askOpen) delay(80)
                 pandaState = baseState()
             }
 
@@ -445,15 +494,22 @@ fun PandaOverlay(
             }
 
             suspend fun walkEdge() {
-                if (onTimeline) return
+                if (onTimeline || edgeOnly || searchDock) return
                 val saveY = pos.value.y.coerceIn(topPx, bottomPx)
                 pandaState = PandaState.CLIMBING_DOWN
                 pos.animateTo(Offset(edgeX, groundY), tween(1200, easing = LinearEasing))
                 pandaState = PandaState.WALKING
                 val minX = with(density) { 8.dp.toPx() }
                 val maxX = (wPx - sizePx - minX).coerceAtLeast(minX)
-                val target = (wPx * (0.44f + Random.nextFloat() * 0.16f) - sizePx * 0.5f)
-                    .coerceIn(minX, maxX)
+                // Glass: the companion walks only on the left side, so it never
+                // covers right-side toggles or song durations.
+                val target = if (glassCompanion) {
+                    (wPx * (0.05f + Random.nextFloat() * 0.14f))
+                        .coerceIn(minX, maxX)
+                } else {
+                    (wPx * (0.44f + Random.nextFloat() * 0.16f) - sizePx * 0.5f)
+                        .coerceIn(minX, maxX)
+                }
                 val dist = abs(target - pos.value.x)
                 val dur = (1100 + 1300 * (dist / wPx).coerceIn(0f, 1f)).toInt()
                 pos.animateTo(Offset(target, groundY), tween(dur, easing = FastOutSlowInEasing))
@@ -489,7 +545,11 @@ fun PandaOverlay(
                             pandaState = baseState()
                         }
                     }
-                    PandaState.WALKING -> if (onTimeline) walkTimeline() else walkEdge()
+                    PandaState.WALKING -> when {
+                        onTimeline -> walkTimeline()
+                        edgeOnly || searchDock -> pandaState = baseState()
+                        else -> walkEdge()
+                    }
                     PandaState.STANDING -> {
                         pandaState = if (onTimeline) PandaState.STANDING else PandaState.CLINGING
                     }
@@ -520,7 +580,7 @@ fun PandaOverlay(
                         val nowAfter = System.currentTimeMillis()
                         if (playing && nowAfter >= nextWalkAt) {
                             nextWalkAt = nowAfter + Random.nextLong(WALK_MIN_MS, WALK_MAX_MS)
-                            if (speech == null && userPos == null) {
+                            if (speech == null && userPos == null && !edgeOnly && !searchDock) {
                                 if (onTimeline) walkTimeline() else walkEdge()
                             }
                         }
@@ -569,43 +629,49 @@ fun PandaOverlay(
             Box(
                 modifier = Modifier
                     .size(sizeDp * 0.78f)
-                    .pointerInput(wPx, topPx, bottomPx) {
-                        detectTapGestures {
-                            if (!askActive.value) {
-                                events.trySend(PandaEvent.TapAsk)
-                            }
-                        }
-                    }
-                    .pointerInput(wPx, hPx, topPx, bottomPx) {
-                        detectDragGestures(
-                            onDragStart = {
-                                dragging = true
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                scope.launch {
-                                    val cur = pos.value
-                                    val nx = (cur.x + dragAmount.x).coerceIn(0f, (wPx - sizePx).coerceAtLeast(0f))
-                                    val ny = (cur.y + dragAmount.y).coerceIn(topPx, bottomPx)
-                                    pos.snapTo(Offset(nx, ny))
+                    .then(
+                        if (sheetOpen || searchDock) Modifier else Modifier
+                            .pointerInput(wPx, topPx, bottomPx) {
+                                detectTapGestures {
+                                    if (!askActive.value) {
+                                        events.trySend(PandaEvent.TapAsk)
+                                    }
                                 }
-                            },
-                            onDragEnd = {
-                                userPos = pos.value
-                                dragging = false
-                            },
-                            onDragCancel = {
-                                userPos = pos.value
-                                dragging = false
                             }
-                        )
-                    }
+                            .pointerInput(wPx, hPx, topPx, bottomPx, edgeOnly, edgeX, allowedTopPx, allowedBottomPx) {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        dragging = true
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        scope.launch {
+                                            val cur = pos.value
+                                            val nx = if (edgeOnly) edgeX
+                                            else (cur.x + dragAmount.x).coerceIn(0f, (wPx - sizePx).coerceAtLeast(0f))
+                                            val minY = if (edgeOnly) allowedTopPx else topPx
+                                            val maxY = if (edgeOnly) allowedBottomPx else bottomPx
+                                            val ny = (cur.y + dragAmount.y).coerceIn(minY, maxY)
+                                            pos.snapTo(Offset(nx, ny))
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        userPos = pos.value
+                                        dragging = false
+                                    },
+                                    onDragCancel = {
+                                        userPos = pos.value
+                                        dragging = false
+                                    }
+                                )
+                            }
+                    )
             )
         }
 
         // Speech bubble.
         val currentSpeech = speech
-        if (currentSpeech is PandaSpeech.Greeting) {
+        if (currentSpeech is PandaSpeech.Greeting && !sheetOpen && !searchDock) {
             var bubbleHeight by remember { mutableIntStateOf(0) }
             val bubbleWidthDp = 178.dp
             val bubbleWidthPx = with(density) { bubbleWidthDp.toPx() }
@@ -643,18 +709,19 @@ fun PandaOverlay(
         }
     }
 
-    if (askDeferred != null) {
-        Dialog(onDismissRequest = { askDeferred?.complete(Unit) }) {
+    if (askOpen) {
+        Dialog(onDismissRequest = { askOpen = false }) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer
+                color = if (isGlassTheme()) Color.Transparent else MaterialTheme.colorScheme.surfaceContainer,
+                modifier = if (isGlassTheme()) Modifier.glassSheetBackground(RoundedCornerShape(24.dp)) else Modifier
             ) {
                 Box(Modifier.padding(12.dp)) {
                     if (playback.state.current != null) {
                         CompanionBar(
                             playback = playback,
                             companion = companion,
-                            onClose = { askDeferred?.complete(Unit) }
+                            onClose = { askOpen = false }
                         )
                     } else {
                         Text(
@@ -680,7 +747,7 @@ internal fun AddToPlaylistDialog(track: Track, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val playlists = remember { ImportedPlaylists.load(context) }
     var name by remember { mutableStateOf("") }
-    AlertDialog(
+    AlbumAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add to playlist") },
         text = {

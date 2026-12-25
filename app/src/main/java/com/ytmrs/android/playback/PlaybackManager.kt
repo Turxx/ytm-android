@@ -18,6 +18,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -93,12 +95,20 @@ data class PlaybackState(
  * The same instance is used by [PlaybackService] for the media session.
  */
 @OptIn(UnstableApi::class)
+private const val MAX_RETRIES = 2
+
 class PlaybackManager private constructor(app: Context) {
     private val context = app.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val player: ExoPlayer = ExoPlayer.Builder(context)
         .setWakeMode(C.WAKE_MODE_NETWORK)
+        // Start fast and keep a large read-ahead buffer so songs do not stall.
+        .setLoadControl(
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(30_000, 60_000, 1_000, 2_000)
+                .build()
+        )
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -165,13 +175,19 @@ class PlaybackManager private constructor(app: Context) {
         PandaSignals.songEnded(queueEnded)
     }
 
-    /** Retry a progressive load only twice, quickly, then let the HLS fallback run. */
+    /** Switch stream at once on 403/404; retry a network blip a couple of times. */
     private val quickErrors = object : LoadErrorHandlingPolicy {
         override fun getRetryDelayMsFor(
             loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
-        ): Long = if (loadErrorInfo.errorCount >= 2) C.TIME_UNSET else 300L * loadErrorInfo.errorCount
+        ): Long {
+            val code = (loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException)
+                ?.responseCode
+            if (code == 403 || code == 404 || code == 410) return C.TIME_UNSET
+            if (loadErrorInfo.errorCount >= MAX_RETRIES) return C.TIME_UNSET
+            return 250L * loadErrorInfo.errorCount
+        }
 
-        override fun getMinimumLoadableRetryCount(dataType: Int): Int = 2
+        override fun getMinimumLoadableRetryCount(dataType: Int): Int = MAX_RETRIES
 
         override fun getFallbackSelectionFor(
             fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
@@ -806,16 +822,16 @@ class PlaybackManager private constructor(app: Context) {
     }
 
     /**
-     * Resolve the best audio first: the file stream carries the highest
-     * bitrate format (Opus 251, or 256 kbps for signed-in Premium), while the
-     * HLS audio is AAC 128 kbps. On a network where a file request stops at
-     * 1 MiB, onError falls back to HLS and keeps the playhead.
+     * Resolve audio for [id]. HLS is used first: its small segments play
+     * smoothly on every network, while googlevideo file URLs are often cut
+     * off at 1 MiB (HTTP 403) and make songs stall in the middle. The file
+     * stream is the fallback for songs that have no HLS audio.
      */
     private suspend fun resolvePlayableStream(id: String): StreamInfo {
         return try {
-            CoreClient.io { stream(id) }
-        } catch (_: Exception) {
             CoreClient.io { streamHls(id) }
+        } catch (_: Exception) {
+            CoreClient.io { stream(id) }
         }
     }
 
@@ -1107,9 +1123,11 @@ class PlaybackManager private constructor(app: Context) {
             val hlsHttp = DefaultHttpDataSource.Factory()
                 .setUserAgent(stream.userAgent)
                 .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(15_000)
-                .setReadTimeoutMs(30_000)
-            HlsMediaSource.Factory(hlsHttp).createMediaSource(item)
+                .setConnectTimeoutMs(10_000)
+                .setReadTimeoutMs(20_000)
+            HlsMediaSource.Factory(hlsHttp)
+                .setLoadErrorHandlingPolicy(quickErrors)
+                .createMediaSource(item)
         } else {
             ProgressiveMediaSource.Factory(ChunkedHttpDataSource.Factory(stream.userAgent))
                 .setLoadErrorHandlingPolicy(quickErrors)

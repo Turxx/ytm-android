@@ -3,6 +3,7 @@ package com.ytmrs.android.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -79,11 +80,13 @@ fun QueueView(
     playback: PlaybackManager,
     onOpenArtist: (String) -> Unit,
     modifier: Modifier = Modifier,
-    trailing: @Composable () -> Unit = {}
+    trailing: @Composable () -> Unit = {},
+    glass: Boolean = false
 ) {
     val context = LocalContext.current
     val state = playback.state
     val track = state.current ?: return
+    val album = LocalAlbumColors.current
     val density = LocalDensity.current
     val rowHeightPx = with(density) { 66.dp.toPx() }
     var selecting by remember { mutableStateOf(false) }
@@ -149,7 +152,10 @@ fun QueueView(
                 active = state.shuffle,
                 onClick = { playback.toggleShuffle() },
                 description = if (state.shuffle) "Shuffle on" else "Shuffle off",
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                glassAccent = if (glass) album.accent else null,
+                glassOnAccent = album.onAccent,
+                glassTint = album.surfaceTint
             ) { Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(20.dp)) }
             QueueTogglePill(
                 active = state.repeat != RepeatMode.OFF,
@@ -159,7 +165,10 @@ fun QueueView(
                     RepeatMode.ALL -> "Repeat all"
                     RepeatMode.ONE -> "Repeat one"
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                glassAccent = if (glass) album.accent else null,
+                glassOnAccent = album.onAccent,
+                glassTint = album.surfaceTint
             ) {
                 Icon(
                     imageVector = if (state.repeat == RepeatMode.ONE) Icons.Rounded.RepeatOne
@@ -172,7 +181,10 @@ fun QueueView(
                 active = state.autoplay,
                 onClick = { playback.toggleAutoplay() },
                 description = if (state.autoplay) "Autoplay on" else "Autoplay off",
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                glassAccent = if (glass) album.accent else null,
+                glassOnAccent = album.onAccent,
+                glassTint = album.surfaceTint
             ) { Icon(Icons.Rounded.AllInclusive, contentDescription = null, modifier = Modifier.size(20.dp)) }
         }
         Spacer(Modifier.height(12.dp))
@@ -222,7 +234,9 @@ fun QueueView(
                 Icon(
                     imageVector = Icons.Rounded.PlaylistAdd,
                     contentDescription = "Add selected to playlist",
-                    tint = if (selected.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.45f)
+                    tint = if (selected.isNotEmpty()) {
+                        if (glass) album.accent else Color.White
+                    } else Color.White.copy(alpha = 0.45f)
                 )
             }
         }
@@ -234,12 +248,31 @@ fun QueueView(
                 val isCurrent = i == state.index
                 val isSelected = item.id in selected
                 val isDragging = draggingId == item.id
+                val rowShape = RoundedCornerShape(if (glass) 16.dp else 12.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(66.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (isDragging) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+                        .clip(rowShape)
+                        .then(
+                            if (glass) Modifier
+                                .background(
+                                    when {
+                                        isDragging -> album.accent.copy(alpha = 0.30f)
+                                        isCurrent -> album.accent.copy(alpha = 0.20f)
+                                        else -> Color.White.copy(alpha = 0.05f)
+                                    }
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isCurrent) album.accent.copy(alpha = 0.55f)
+                                    else Color.White.copy(alpha = 0.10f),
+                                    rowShape
+                                )
+                            else Modifier.background(
+                                if (isDragging) Color.White.copy(alpha = 0.10f) else Color.Transparent
+                            )
+                        )
                         .clickable {
                             if (selecting) {
                                 selected = if (isSelected) selected - item.id else selected + item.id
@@ -255,7 +288,7 @@ fun QueueView(
                             imageVector = if (isSelected) Icons.Rounded.CheckCircle
                             else Icons.Rounded.RadioButtonUnchecked,
                             contentDescription = if (isSelected) "Selected" else "Not selected",
-                            tint = Color.White,
+                            tint = if (glass && isSelected) album.accent else Color.White,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(Modifier.width(8.dp))
@@ -265,7 +298,9 @@ fun QueueView(
                     Column(Modifier.weight(1f)) {
                         MarqueeText(
                             text = item.title,
-                            color = if (isCurrent) Color(0xFFFFF2BF) else Color.White,
+                            color = if (isCurrent) {
+                                if (glass) album.accent else Color(0xFFFFF2BF)
+                            } else Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             shadow = PlayerTextShadow,
@@ -332,7 +367,7 @@ fun QueueView(
     }
 
     if (showPlaylistDialog) {
-        AlertDialog(
+        AlbumAlertDialog(
             onDismissRequest = { showPlaylistDialog = false },
             title = { Text("New playlist") },
             text = {
@@ -371,19 +406,40 @@ private fun QueueTogglePill(
     onClick: () -> Unit,
     description: String,
     modifier: Modifier = Modifier,
+    glassAccent: Color? = null,
+    glassOnAccent: Color = Color.White,
+    glassTint: Color = Color.White,
     content: @Composable () -> Unit
 ) {
+    val shape = RoundedCornerShape(50)
+    val glass = glassAccent != null
     Box(
         modifier = modifier
             .height(44.dp)
-            .clip(RoundedCornerShape(50))
-            .background(if (active) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.14f))
+            .clip(shape)
+            .background(
+                when {
+                    glass && active -> glassAccent!!
+                    glass -> glassTint.copy(alpha = 0.28f)
+                    active -> Color.White.copy(alpha = 0.88f)
+                    else -> Color.White.copy(alpha = 0.14f)
+                }
+            )
+            .then(
+                if (glass) Modifier.border(1.dp, Color.White.copy(alpha = if (active) 0.45f else 0.22f), shape)
+                else Modifier
+            )
             .clickable(onClick = onClick)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center
     ) {
         CompositionLocalProvider(
-            LocalContentColor provides if (active) Color(0xFF2A2A22) else Color.White
+            LocalContentColor provides when {
+                glass && active -> glassOnAccent
+                glass -> Color.White
+                active -> Color(0xFF2A2A22)
+                else -> Color.White
+            }
         ) { content() }
     }
 }

@@ -1802,4 +1802,38 @@ mod tests {
         });
         assert_eq!(parse_song_rating(&current, "vid"), Some(Rating::Dislike));
     }
+
+    #[test]
+    fn monthly_audience_counts_parse() {
+        assert_eq!(count("269M monthly audience"), Some(269_000_000));
+        assert_eq!(count("1.2K monthly audience"), Some(1_200));
+        assert_eq!(count("12,345"), Some(12_345));
+        assert_eq!(count("1.5B"), Some(1_500_000_000));
+    }
+
+    #[test]
+    fn artist_monthly_audience_missing_is_none() {
+        let base = |header: Value| {
+            serde_json::json!({
+                "header": header,
+                "contents": {"singleColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": []}}}}]}}
+            })
+        };
+        let page = parse_artist(
+            &base(serde_json::json!({"musicImmersiveHeaderRenderer": {"title": {"runs": [{"text": "Artist"}]}}})),
+            "UC1",
+        )
+        .expect("artist");
+        assert_eq!(page.monthly_audience, None);
+
+        let page = parse_artist(
+            &base(serde_json::json!({"musicImmersiveHeaderRenderer": {
+                "title": {"runs": [{"text": "Artist"}]},
+                "monthlyListenerCount": {"runs": [{"text": "269M monthly audience"}]}
+            }})),
+            "UC1",
+        )
+        .expect("artist");
+        assert_eq!(page.monthly_audience, Some(269_000_000));
+    }
 }

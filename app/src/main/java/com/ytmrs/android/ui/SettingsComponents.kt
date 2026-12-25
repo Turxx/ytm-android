@@ -1,6 +1,7 @@
 package com.ytmrs.android.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -46,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -72,6 +75,30 @@ fun SettingsGroup(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    if (LocalThemeStyle.current == AppThemeStyle.GLASS) {
+        Column(modifier = modifier.fillMaxWidth()) {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 17.sp,
+                modifier = Modifier.padding(start = 28.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
+            )
+            GlassCard(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                shape = RoundedCornerShape(26.dp),
+                radius = 26.dp,
+                strong = false
+            ) {
+                androidx.compose.foundation.layout.Column(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    content = content
+                )
+            }
+        }
+        return
+    }
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
             text = title,
@@ -126,7 +153,7 @@ fun SettingsPage(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 32.dp)
+            .padding(bottom = 32.dp + LocalBottomInset.current)
     ) {
         if (title != null && onBack != null) {
             SettingsPageHeader(title, onBack)
@@ -153,12 +180,29 @@ fun NavigationRow(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(22.dp)
-        )
+        if (LocalThemeStyle.current == AppThemeStyle.GLASS) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+        }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -233,16 +277,30 @@ fun SwitchRow(
 }
 
 @Composable
-fun SettingsSwitchColors() = SwitchDefaults.colors(
-    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-    checkedTrackColor = MaterialTheme.colorScheme.primary,
-    checkedBorderColor = MaterialTheme.colorScheme.primary,
-    uncheckedThumbColor = Color(0xFFB3B3B8),
-    uncheckedTrackColor = Color(0xFF2E2E34),
-    uncheckedBorderColor = Color(0xFF4A4A52),
-    disabledCheckedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-    disabledUncheckedTrackColor = Color(0xFF242428)
-)
+fun SettingsSwitchColors(): androidx.compose.material3.SwitchColors {
+    if (isGlassTheme()) {
+        return SwitchDefaults.colors(
+            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+            checkedTrackColor = MaterialTheme.colorScheme.primary,
+            checkedBorderColor = MaterialTheme.colorScheme.primary,
+            uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
+            uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
+            uncheckedBorderColor = Color.White.copy(alpha = 0.50f),
+            disabledCheckedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+            disabledUncheckedTrackColor = Color.White.copy(alpha = 0.08f)
+        )
+    }
+    return SwitchDefaults.colors(
+        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+        checkedTrackColor = MaterialTheme.colorScheme.primary,
+        checkedBorderColor = MaterialTheme.colorScheme.primary,
+        uncheckedThumbColor = Color(0xFFB3B3B8),
+        uncheckedTrackColor = Color(0xFF2E2E34),
+        uncheckedBorderColor = Color(0xFF4A4A52),
+        disabledCheckedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+        disabledUncheckedTrackColor = Color(0xFF242428)
+    )
+}
 
 /** Flat row showing the current value. Opens a radio sheet when tapped. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -392,21 +450,26 @@ private fun OptionSheet(
     onDismiss: () -> Unit
 ) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetGlass = LocalThemeStyle.current == AppThemeStyle.GLASS
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = state,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        containerColor = sheetContainerColor(),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = if (sheetGlass) null else { { DefaultSheetDragHandle() } }
     ) {
-        Text(
-            text = title,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp)
-        )
-        LazyColumn(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-            items(options, key = { it.value }) { option ->
-                OptionRow(option, option.value == selectedValue) { onSelect(option) }
+        GlassBottomSheetContent {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 6.dp)
+            )
+            LazyColumn(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+                items(options, key = { it.value }) { option ->
+                    OptionRow(option, option.value == selectedValue) { onSelect(option) }
+                }
             }
         }
     }
@@ -428,36 +491,41 @@ private fun SearchableOptionSheet(
         if (q.isEmpty()) options
         else options.filter { it.label.lowercase().contains(q) || it.value.lowercase().contains(q) }
     }
+    val sheetGlass = LocalThemeStyle.current == AppThemeStyle.GLASS
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = state,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        containerColor = sheetContainerColor(),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = if (sheetGlass) null else { { DefaultSheetDragHandle() } }
     ) {
-        Text(
-            text = title,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp)
-        )
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            singleLine = true,
-            placeholder = { Text("Search languages") },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-        )
-        Spacer(Modifier.height(6.dp))
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 420.dp)
-                .padding(bottom = 24.dp)
-        ) {
-            items(filtered, key = { it.value }) { option ->
-                OptionRow(option, option.value == selectedValue) { onSelect(option) }
+        GlassBottomSheetContent {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp)
+            )
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                placeholder = { Text("Search languages") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                items(filtered, key = { it.value }) { option ->
+                    OptionRow(option, option.value == selectedValue) { onSelect(option) }
+                }
             }
         }
     }
@@ -509,8 +577,8 @@ fun CenterSlider(
         return snapped.coerceIn(valueRange.start, valueRange.endInclusive)
     }
     val active = MaterialTheme.colorScheme.primary
-    val inactive = Color(0xFF33333A)
-    val thumb = Color(0xFFFF0033)
+    val inactive = MaterialTheme.colorScheme.surfaceVariant
+    val thumb = MaterialTheme.colorScheme.primary
     var widthPx by remember { mutableStateOf(0) }
     fun valueAt(x: Float): Float {
         val usable = (widthPx - 2 * padPx).coerceAtLeast(1f)

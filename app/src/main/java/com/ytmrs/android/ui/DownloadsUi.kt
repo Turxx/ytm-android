@@ -8,11 +8,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -84,18 +86,18 @@ fun DownloadsView(playback: PlaybackManager, onPlay: (List<Track>, Int) -> Unit)
                     fontSize = 12.sp
                 )
             }
-            IconButton(
+            HeaderIconButton(
+                icon = Icons.Rounded.PlayArrow,
+                description = "Play downloads",
                 onClick = { if (shown.isNotEmpty()) onPlay(shown, 0) },
                 enabled = shown.isNotEmpty()
-            ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play downloads", tint = MaterialTheme.colorScheme.primary)
-            }
-            IconButton(
+            )
+            HeaderIconButton(
+                icon = Icons.Rounded.Shuffle,
+                description = "Shuffle downloads",
                 onClick = { if (shown.isNotEmpty()) onPlay(shown.shuffled(), 0) },
                 enabled = shown.isNotEmpty()
-            ) {
-                Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle downloads", tint = MaterialTheme.colorScheme.onSurface)
-            }
+            )
         }
         if (progress.isNotEmpty()) {
             Row(
@@ -165,6 +167,7 @@ fun DownloadsView(playback: PlaybackManager, onPlay: (List<Track>, Int) -> Unit)
                         onRemove = { DownloadManager.remove(context, track.id) }
                     )
                 }
+                item { Spacer(Modifier.height(LocalBottomInset.current + 12.dp)) }
             }
             1 -> {
                 val groups = shown
@@ -191,11 +194,14 @@ fun DownloadsView(playback: PlaybackManager, onPlay: (List<Track>, Int) -> Unit)
                 val filtered = if (q.isBlank()) playlists else playlists.filter { it.first.lowercase().contains(q) }
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(filtered) { (name, list) ->
+                        val glass = isGlassTheme()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(horizontal = if (glass) 10.dp else 0.dp, vertical = 3.dp)
+                                .then(if (glass) Modifier.glassRow(RoundedCornerShape(18.dp)) else Modifier)
                                 .clickable { onPlay(list, 0) }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                .padding(horizontal = if (glass) 10.dp else 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             ThumbImage(list.firstOrNull()?.thumbs ?: emptyList(), Modifier.size(48.dp), minPx = 120)
@@ -217,6 +223,7 @@ fun DownloadsView(playback: PlaybackManager, onPlay: (List<Track>, Int) -> Unit)
                             }
                         }
                     }
+                    item { Spacer(Modifier.height(LocalBottomInset.current + 12.dp)) }
                 }
             }
         }
@@ -231,11 +238,14 @@ private fun GroupList(
 ) {
     LazyColumn(Modifier.fillMaxSize()) {
         items(groups) { (name, list) ->
+            val glass = isGlassTheme()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = if (glass) 10.dp else 0.dp, vertical = 3.dp)
+                    .then(if (glass) Modifier.glassRow(RoundedCornerShape(18.dp)) else Modifier)
                     .clickable { onPlay(list, 0) }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = if (glass) 10.dp else 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ThumbImage(list.firstOrNull()?.thumbs ?: emptyList(), Modifier.size(48.dp), minPx = 120)
@@ -257,6 +267,7 @@ private fun GroupList(
                 }
             }
         }
+        item { Spacer(Modifier.height(LocalBottomInset.current + 12.dp)) }
     }
 }
 
@@ -267,11 +278,14 @@ private fun DownloadRow(
     onClick: () -> Unit,
     onRemove: () -> Unit
 ) {
+    val glass = isGlassTheme()
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = if (glass) 10.dp else 0.dp, vertical = 3.dp)
+            .then(if (glass) Modifier.glassRow(RoundedCornerShape(18.dp)) else Modifier)
             .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = if (glass) 10.dp else 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         ThumbImage(track.thumbs, Modifier.size(48.dp), minPx = 120)

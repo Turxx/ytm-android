@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.tooling.preview.Preview
 import com.ytmrs.android.ui.AppRoot
 import com.ytmrs.android.ui.LaunchAnimation
+import com.ytmrs.android.ui.YtmAppTheme
 import com.ytmrs.android.ui.YtmTheme
 
 class MainActivity : ComponentActivity() {
@@ -24,7 +25,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         setContent {
-            YtmTheme {
+            YtmAppTheme {
                 var launchDone by remember { mutableStateOf(false) }
                 if (launchDone) {
                     AppRoot()

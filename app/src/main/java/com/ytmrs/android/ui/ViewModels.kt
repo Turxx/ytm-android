@@ -30,11 +30,14 @@ import com.ytmrs.core.SearchPage
 import com.ytmrs.core.Shelf
 import com.ytmrs.core.Suggestions
 import com.ytmrs.core.Track
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 sealed interface LoadState<out T> {
     data object Loading : LoadState<Nothing>
@@ -512,13 +515,25 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         job?.cancel()
         revision = -1
         cache.clear()
+        refreshing = false
         state = LoadState.Loading
     }
 
     fun select(next: LibraryTab) {
-        if (next == tab) return
-        tab = next
         val cached = cache[next]
+        if (next == tab) {
+            // Re-entering a page must not stay on a stale error or spinner.
+            if (state !is LoadState.Ready) {
+                if (cached is LoadState.Ready) {
+                    job?.cancel()
+                    state = cached
+                } else if (state is LoadState.Failed) {
+                    load(next)
+                }
+            }
+            return
+        }
+        tab = next
         if (cached is LoadState.Ready) {
             job?.cancel()
             state = cached
@@ -529,21 +544,33 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun retry() {
         refreshing = true
+        cache.remove(tab)
         load(tab)
     }
 
     private fun load(target: LibraryTab) {
         job?.cancel()
-        val cached = LibraryCache.load(context, target)
-        if (!NetworkStatus.isOnline(context) && cached != null) {
-            val ready = LoadState.Ready(cached)
-            cache[target] = ready
-            state = ready
+        val cached = cache[target]
+        if (cached is LoadState.Ready && NetworkStatus.isOnline(context)) {
+            // Already loaded for this account state; show it at once.
+            state = cached
             refreshing = false
             return
         }
         state = LoadState.Loading
         job = viewModelScope.launch {
+            if (!NetworkStatus.isOnline(context)) {
+                val offline = withContext(Dispatchers.IO) { LibraryCache.load(context, target) }
+                if (offline != null) {
+                    val ready = LoadState.Ready(offline)
+                    cache[target] = ready
+                    if (tab == target) {
+                        state = ready
+                        refreshing = false
+                    }
+                    return@launch
+                }
+            }
             val result = try {
                 val content = when (target) {
                     LibraryTab.PLAYLISTS -> LibraryContent.Cards(CoreClient.io { libraryPlaylists() })
@@ -554,11 +581,15 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     )
                     LibraryTab.HISTORY -> LibraryContent.Tracks(CoreClient.io { history() })
                 }
-                CoreClient.persistSession()
-                LibraryCache.save(context, target, content)
+                withContext(Dispatchers.IO) {
+                    CoreClient.persistSession()
+                    LibraryCache.save(context, target, content)
+                }
                 LoadState.Ready(content)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                val offline = LibraryCache.load(context, target)
+                val offline = withContext(Dispatchers.IO) { LibraryCache.load(context, target) }
                 if (offline != null) LoadState.Ready(offline)
                 else LoadState.Failed(e.message ?: "Could not load your library")
             }

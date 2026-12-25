@@ -32,6 +32,7 @@ object LocalScanner {
     )
 
     suspend fun scan(context: Context) {
+        if (LocalLibrary.scanning) return
         withContext(Dispatchers.Main.immediate) { LocalLibrary.beginScan() }
         try {
             val result = withContext(Dispatchers.IO) { doScan(context.applicationContext) }
@@ -41,6 +42,8 @@ object LocalScanner {
             }
         } catch (e: Exception) {
             withContext(Dispatchers.Main.immediate) {
+                // Keep the songs found so far and show the reason.
+                LocalLibrary.refresh(context)
                 LocalLibrary.finishScan(e.message ?: "Scan failed")
             }
         }
@@ -52,14 +55,29 @@ object LocalScanner {
         val existingKeys = existing.map { it.key }.toSet()
 
         val mediaStore = mediaStoreFiles(context)
-        if (mediaStore == null) {
-            return "Allow music access to scan"
-        }
         val sources = mutableListOf<SourceFile>()
-        sources += mediaStore
+        if (mediaStore != null) sources += mediaStore
         for (tree in LocalLibrary.trees(context)) {
             val uri = runCatching { Uri.parse(tree) }.getOrNull() ?: continue
             runCatching { walkTree(context, uri, sources) }
+        }
+        for (file in LocalLibrary.files(context)) {
+            val uri = runCatching { Uri.parse(file) }.getOrNull() ?: continue
+            val doc = runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
+            val name = doc?.name ?: uri.lastPathSegment ?: "Audio"
+            if (doc != null && !doc.exists()) continue
+            sources.add(
+                SourceFile(
+                    key = "saf:$uri",
+                    uri = uri,
+                    folder = "Imported music",
+                    addedAt = runCatching { doc?.lastModified() ?: 0L }.getOrDefault(0L),
+                    name = name
+                )
+            )
+        }
+        if (mediaStore == null && sources.isEmpty()) {
+            return "Allow music access to scan"
         }
         val sourceKeys = sources.map { it.key }.toSet()
 
@@ -225,11 +243,15 @@ object LocalScanner {
             MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.DURATION
         )
+        // Include audio files that the system does not mark as music, for
+        // example files from chat apps or downloads.
+        val selection = "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR " +
+            "${MediaStore.Audio.Media.MIME_TYPE} LIKE 'audio/%')"
         return try {
             context.contentResolver.query(
                 collection,
                 projection,
-                "${MediaStore.Audio.Media.IS_MUSIC} != 0",
+                selection,
                 null,
                 "${MediaStore.Audio.Media.DATE_ADDED} DESC"
             )?.use { cursor ->
@@ -248,7 +270,6 @@ object LocalScanner {
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: "audio"
-                    if (!isAudioName(name)) continue
                     val msDuration = if (durationCol >= 0 && !cursor.isNull(durationCol)) {
                         cursor.getLong(durationCol)
                     } else {

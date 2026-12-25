@@ -8,8 +8,14 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,38 +24,50 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -72,6 +90,8 @@ sealed interface Screen {
     data object Jellyfin : Screen
     data class Collection(val id: String, val isAlbum: Boolean) : Screen
     data class Artist(val id: String) : Screen
+    data class LibrarySource(val source: LibSource) : Screen
+    data class LibraryPlaylist(val ref: LibraryPlaylistRef) : Screen
 }
 
 @Composable
@@ -112,6 +132,7 @@ fun AppRoot() {
     var updateInfo by remember { mutableStateOf<com.ytmrs.android.UpdateChecker.UpdateInfo?>(null) }
     var onboardingDone by remember { mutableStateOf<Boolean?>(null) }
     var onboardingSpotify by remember { mutableStateOf<SpotifyPlaylist?>(null) }
+    var showRecognize by remember { mutableStateOf(false) }
 
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -163,6 +184,8 @@ fun AppRoot() {
                 is Screen.Collection -> if (s.isAlbum) "Album" else "Playlist"
                 is Screen.Artist -> "Artist"
                 is Screen.Jellyfin -> "Jellyfin"
+                is Screen.LibrarySource -> s.source.label
+                is Screen.LibraryPlaylist -> "Library playlist"
                 Screen.Settings -> "YouTube Music"
             }
             playback.play(tracks, index, source)
@@ -183,6 +206,14 @@ fun AppRoot() {
     }
 
     val playbackState = playback.state
+    val density = LocalDensity.current
+    var miniPlayerHeightPx by remember { mutableIntStateOf(0) }
+    var navBarHeightPx by remember { mutableIntStateOf(0) }
+    val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBarHeightDp = with(density) { navBarHeightPx.toDp() }
+    val nowPlayingBottomReserved = if (playbackState.current != null) {
+        with(density) { miniPlayerHeightPx.toDp() } + 12.dp + navBottomInset
+    } else 0.dp
     LaunchedEffect(playbackState.error) {
         val message = playbackState.error ?: return@LaunchedEffect
         scope.launch {
@@ -229,7 +260,12 @@ fun AppRoot() {
     BackHandler(enabled = backStack.size > 1 && !nowPlaying, onBack = goBack)
 
     // Now Playing draws its own background, so skip this copy while it is open.
-    val dynamicWall = playbackState.current?.takeIf { !nowPlaying && DynamicBackgroundPrefs.enabled(context) }
+    val dynamicWall = playbackState.current?.takeIf {
+        !nowPlaying && DynamicBackgroundPrefs.enabled(context)
+    }
+    val miniSheets = remember { MiniSheetState() }
+    LaunchedEffect(nowPlaying) { if (nowPlaying) miniSheets.closeAll() }
+    BackHandler(enabled = miniSheets.queueOpen || miniSheets.volumeOpen) { miniSheets.closeAll() }
 
     val onboardingReady = onboardingDone
     if (onboardingReady == null) {
@@ -277,74 +313,103 @@ fun AppRoot() {
         return
     }
 
-    Box(Modifier.fillMaxSize()) {
-        if (dynamicWall != null) {
-            DynamicBackground(
-                thumbs = dynamicWall.thumbs,
-                playing = playbackState.playing,
-                modifier = Modifier.fillMaxSize()
-            )
+    val onTabRoot = current == Screen.Home || current == Screen.Search ||
+        current == Screen.Library || current == Screen.Settings
+    val isGlassRoot = LocalThemeStyle.current == AppThemeStyle.GLASS
+    val detailPage = current is Screen.Artist || current is Screen.Collection
+    // Glass tab pages: height of both floating bars plus the navigation bar inset.
+    val tabBottomReserved = if (isGlassRoot) {
+        navBottomInset + navBarHeightDp + 12.dp +
+            if (playbackState.current != null) {
+                with(density) { miniPlayerHeightPx.toDp() } + 8.dp
+            } else 0.dp
+    } else {
+        navBarHeightDp + 12.dp +
+            if (playbackState.current != null) {
+                with(density) { miniPlayerHeightPx.toDp() } + 32.dp
+            } else 0.dp
+    }
+    val bottomInsetRoot = if (isGlassRoot) {
+        (if (playbackState.current != null) 60.dp else 0.dp) +
+            (if (onTabRoot) 56.dp else 0.dp) + 18.dp
+    } else 0.dp
+    CompositionLocalProvider(
+        LocalBottomInset provides bottomInsetRoot,
+        LocalNowPlayingBottomReserved provides nowPlayingBottomReserved,
+        LocalTabBottomReserved provides tabBottomReserved,
+        LocalMiniSheets provides miniSheets
+    ) {
+    val goToTab: (Screen) -> Unit = { target ->
+        if (current != target) {
+            backStack.clear()
+            backStack.add(target)
         }
+    }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // Glass Library pages draw their own artwork backdrop.
+        val libraryBackdropPage = current is Screen.Library ||
+            current is Screen.LibrarySource || current is Screen.LibraryPlaylist
+        Box(Modifier.fillMaxSize()) {
+            AppBackground(Modifier.fillMaxSize())
+            // Glass Library pages draw their own moving artwork backdrop.
+            if (dynamicWall != null && !(isGlassRoot && libraryBackdropPage)) {
+                DynamicBackground(
+                    thumbs = dynamicWall.thumbs,
+                    playing = playbackState.playing,
+                    modifier = Modifier.fillMaxSize(),
+                    glass = isGlassRoot
+                )
+            }
         Scaffold(
-            containerColor = if (dynamicWall != null) Color.Transparent else MaterialTheme.colorScheme.background,
+            containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(snackbarHost) },
             bottomBar = {
-                Column {
+                if (LocalThemeStyle.current != AppThemeStyle.GLASS) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     if (playbackState.current != null) {
-                        MiniPlayer(playback, onExpand = { nowPlaying = true })
-                    }
-                    if (current == Screen.Home || current == Screen.Search || current == Screen.Library || current == Screen.Settings) {
-                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                            val colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.surfaceVariant,
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            val goTo: (Screen) -> Unit = { target ->
-                                if (current != target) {
-                                    backStack.clear()
-                                    backStack.add(target)
-                                }
+                        Box(
+                            Modifier
+                                .padding(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = 8.dp,
+                                    bottom = 8.dp
+                                )
+                                .shadow(12.dp, RoundedCornerShape(26.dp), clip = false)
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(Color(0xCC141416))
+                        ) {
+                            Box(Modifier.onSizeChanged { miniPlayerHeightPx = it.height }) {
+                                MiniPlayer(playback, onExpand = { nowPlaying = true })
                             }
-                            NavigationBarItem(
-                                selected = current == Screen.Home,
-                                onClick = { goTo(Screen.Home) },
-                                icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
-                                label = { Text("Home") },
-                                colors = colors
-                            )
-                            NavigationBarItem(
-                                selected = current == Screen.Search,
-                                onClick = { goTo(Screen.Search) },
-                                icon = { Icon(Icons.Default.Search, contentDescription = "Search") },
-                                label = { Text("Search") },
-                                colors = colors
-                            )
-                            NavigationBarItem(
-                                selected = current == Screen.Library,
-                                onClick = { goTo(Screen.Library) },
-                                icon = { Icon(Icons.Default.LibraryMusic, contentDescription = "Library") },
-                                label = { Text("Library") },
-                                colors = colors
-                            )
-                            NavigationBarItem(
-                                selected = current == Screen.Settings,
-                                onClick = { goTo(Screen.Settings) },
-                                icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
-                                label = { Text("Settings") },
-                                colors = colors
+                        }
+                    }
+                    if (onTabRoot) {
+                        Box(Modifier.fillMaxWidth().onSizeChanged { navBarHeightPx = it.height }) {
+                            SpotifyNavBar(
+                                current = current,
+                                onSelect = goToTab,
+                                onRecognize = { showRecognize = true }
                             )
                         }
                     }
+                }
                 }
             }
         ) { padding ->
             Column(
                 Modifier
                     .fillMaxSize()
-                    .padding(padding)
+                    .then(
+                        when {
+                            // Glass Library pages draw their backdrop behind the status bar.
+                            libraryBackdropPage && isGlassRoot -> Modifier
+                            detailPage -> Modifier
+                            isGlassRoot -> Modifier.padding(top = padding.calculateTopPadding())
+                            current == Screen.Home -> Modifier.padding(top = padding.calculateTopPadding())
+                            else -> Modifier.padding(padding)
+                        }
+                    )
             ) {
                 if (accountVm.state.signedIn && accountVm.state.needsReconnect) {
                     ReconnectBanner(onClick = onSignIn)
@@ -360,8 +425,36 @@ fun AppRoot() {
                         onSignIn = onSignIn,
                         onOpen = openTarget,
                         onPlay = onPlay,
-                        onOpenImport = { backStack.add(Screen.ImportPlaylist) }
+                        onOpenImport = { backStack.add(Screen.ImportPlaylist) },
+                        onOpenSource = { source -> backStack.add(Screen.LibrarySource(source)) },
+                        onOpenPlaylist = { ref -> backStack.add(Screen.LibraryPlaylist(ref)) },
+                        onHome = { goToTab(Screen.Home) }
                     )
+                    is Screen.LibrarySource -> key(screen.source) {
+                        LibrarySectionScreen(
+                            source = screen.source,
+                            accountVm = accountVm,
+                            libraryVm = libraryVm,
+                            onBack = goBack,
+                            onSignIn = onSignIn,
+                            onOpen = openTarget,
+                            onPlay = onPlay,
+                            onOpenPlaylist = { ref -> backStack.add(Screen.LibraryPlaylist(ref)) },
+                            onOpenSource = { next ->
+                                if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex)
+                                backStack.add(Screen.LibrarySource(next))
+                            }
+                        )
+                    }
+                    is Screen.LibraryPlaylist -> key(screen.ref) {
+                        LibraryPlaylistScreen(
+                            ref = screen.ref,
+                            accountVm = accountVm,
+                            onBack = goBack,
+                            onOpen = openTarget,
+                            onPlay = onPlay
+                        )
+                    }
                     is Screen.Settings -> SettingsScreen(
                         homeVm = homeVm,
                         onOpenJellyfin = { backStack.add(Screen.Jellyfin) }
@@ -378,6 +471,7 @@ fun AppRoot() {
                         id = screen.id,
                         isAlbum = screen.isAlbum,
                         onBack = goBack,
+                        onOpen = openTarget,
                         onPlay = onPlay
                     )
                     is Screen.Artist -> ArtistScreen(
@@ -389,6 +483,53 @@ fun AppRoot() {
                 }
                 }
             }
+        }
+        }
+        // Glass: floating mini player and nav capsule draw over the scrolling content.
+        if (isGlassRoot) {
+            // Scrim: list content fades out before it reaches the bottom bars.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(230.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Transparent,
+                                MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                                MaterialTheme.colorScheme.background,
+                                MaterialTheme.colorScheme.background
+                            )
+                        )
+                    )
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (playbackState.current != null) {
+                    Box(Modifier.fillMaxWidth().onSizeChanged { miniPlayerHeightPx = it.height }) {
+                        MiniPlayer(playback, onExpand = { nowPlaying = true })
+                    }
+                }
+                if (onTabRoot) {
+                    Box(Modifier.fillMaxWidth().onSizeChanged { navBarHeightPx = it.height }) {
+                        GlassNavBar(current = current, onSelect = goToTab)
+                    }
+                }
+            }
+        }
+        MiniSheetHost(playback = playback)
+        if (showRecognize) {
+            RecognizeDialog(
+                onDismiss = { showRecognize = false },
+                onPlay = onPlay
+            )
         }
         if (nowPlaying && playbackState.current != null) {
             NowPlayingScreen(
@@ -404,13 +545,29 @@ fun AppRoot() {
         if (showPanda == true && companion != null && !VideoFullscreenState.active) {
             val onTab = current == Screen.Home || current == Screen.Search ||
                 current == Screen.Library || current == Screen.Settings
-            val bottomReserved = (if (playbackState.current != null) 64.dp else 0.dp) +
-                (if (onTab) 84.dp else 0.dp) + 8.dp
+            val searchDock = current == Screen.Search
+            val bottomReserved = if (searchDock) {
+                // Dock the cat on the mini player: only the nav bar sits under it.
+                if (isGlassRoot) navBarHeightDp + 10.dp
+                else (navBarHeightDp - navBottomInset).coerceAtLeast(0.dp) + 4.dp
+            } else if (isGlassRoot) {
+                (if (playbackState.current != null) 64.dp else 0.dp) +
+                    (if (onTab) 62.dp else 0.dp) + 12.dp
+            } else {
+                (if (playbackState.current != null) 64.dp else 0.dp) +
+                    (if (onTab) 84.dp else 0.dp) + 8.dp
+            }
             PandaOverlay(
                 playback = playback,
                 nowPlaying = nowPlaying && playbackState.current != null,
                 bottomReserved = bottomReserved,
-                companion = companion.orEmpty().ifBlank { "panda" }
+                companion = companion.orEmpty().ifBlank { "panda" },
+                sheetOpen = miniSheets.queueOpen,
+                edgeOnly = detailPage,
+                hidden = (detailPage && !DetailHeroVisibility.visible) ||
+                    (searchDock && playbackState.current == null),
+                edgeBandBottom = if (current is Screen.Collection) 200.dp else 110.dp,
+                searchDock = searchDock
             )
         }
         val pendingUpdate = updateInfo
@@ -511,6 +668,150 @@ fun AppRoot() {
                     }
                 }
             )
+        }
+    }
+    }
+}
+
+private val NavSelected = Color.White
+private val NavUnselected = Color(0xFFB3B3B3)
+
+/** Spotify-style bottom bar: thick solid bar, five tabs with icon over label. */
+@Composable
+private fun SpotifyNavBar(current: Screen, onSelect: (Screen) -> Unit, onRecognize: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF0A0A0A))
+            .navigationBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(86.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SpotifyNavItem("Home", current == Screen.Home, { onSelect(Screen.Home) }) { tint ->
+                SpotifyHomeIcon(modifier = Modifier.size(26.dp), tint = tint)
+            }
+            SpotifyNavItem("Search", current == Screen.Search, { onSelect(Screen.Search) }) { tint ->
+                Icon(Icons.Default.Search, contentDescription = "Search", tint = tint, modifier = Modifier.size(27.dp))
+            }
+            SpotifyNavItem("Your Library", current == Screen.Library, { onSelect(Screen.Library) }) { tint ->
+                SpotifyLibraryIcon(modifier = Modifier.size(27.dp), tint = tint)
+            }
+            SpotifyNavItem("Settings", current == Screen.Settings, { onSelect(Screen.Settings) }) { tint ->
+                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = tint, modifier = Modifier.size(26.dp))
+            }
+            SpotifyNavItem("Recognize", false, onRecognize) { tint ->
+                Icon(Icons.Rounded.Mic, contentDescription = "Recognize song", tint = tint, modifier = Modifier.size(27.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.SpotifyNavItem(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    icon: @Composable (Color) -> Unit
+) {
+    val tint = if (active) NavSelected else NavUnselected
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        icon(tint)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/** Compact icon-only glass navigation capsule: selected icon sits in an accent circle. */
+@Composable
+private fun GlassNavBar(current: Screen, onSelect: (Screen) -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    val onAccent = MaterialTheme.colorScheme.onPrimary
+    val shape = RoundedCornerShape(28.dp)
+    val tabs = listOf(
+        Triple(Screen.Home, null, "Home"),
+        Triple(Screen.Search, Icons.Default.Search, "Search"),
+        Triple(Screen.Library, Icons.Default.LibraryMusic, "Library"),
+        Triple(Screen.Settings, Icons.Default.Settings, "Settings")
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassSurface(shape, strong = true, radius = 28.dp)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        tabs.forEach { (screen, icon, label) ->
+            val selected = current == screen
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp)
+                    .clip(CircleShape)
+                    .clickable { onSelect(screen) },
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(
+                                        accent.copy(alpha = 0.45f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .then(
+                            if (selected) Modifier
+                                .background(accent)
+                                .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                            else Modifier
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val iconTint = if (selected) onAccent else Color.White.copy(alpha = 0.86f)
+                    if (icon == null) {
+                        SpotifyHomeIcon(
+                            modifier = Modifier.size(24.dp),
+                            tint = iconTint
+                        )
+                    } else {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            tint = iconTint,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }

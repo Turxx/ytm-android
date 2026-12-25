@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -259,7 +260,10 @@ fun OutputSheet(playback: PlaybackManager, onDismiss: () -> Unit) {
     val info = state.audioInfo.ifBlank { "16-bit PCM" }
     var expandPipeline by remember { mutableStateOf(false) }
     val activeExternal = routes.firstOrNull { it.kind != OutputKind.PHONE }
-    val dark = Color(0xFF23231D)
+    val glass = isGlassTheme()
+    val album = LocalAlbumColors.current
+    val dark = if (glass) album.gradientBottom else Color(0xFF23231D)
+    val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -279,8 +283,27 @@ fun OutputSheet(playback: PlaybackManager, onDismiss: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(dark.copy(alpha = 0.97f))
+                .clip(sheetShape)
+                .background(
+                    if (glass) androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(
+                            album.gradientTop.copy(alpha = 0.94f),
+                            album.gradientMid.copy(alpha = 0.94f),
+                            album.gradientBottom.copy(alpha = 0.97f)
+                        )
+                    ) else androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(dark.copy(alpha = 0.97f), dark.copy(alpha = 0.97f))
+                    )
+                )
+                .then(
+                    if (glass) Modifier.border(
+                        1.dp,
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.45f), Color.White.copy(alpha = 0.08f))
+                        ),
+                        sheetShape
+                    ) else Modifier
+                )
                 .padding(horizontal = 16.dp)
                 .padding(top = 4.dp, bottom = 8.dp)
                 .navigationBarsPadding()

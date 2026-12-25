@@ -55,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -139,6 +140,23 @@ fun LocalLibraryView(
         }
     }
 
+    val musicPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            uris.forEach { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            }
+            LocalLibrary.addFiles(context, uris)
+            LocalLibrary.startScan(context)
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -156,10 +174,18 @@ fun LocalLibraryView(
                 Text(if (scanning) "Scanning…" else "Scan phone music")
             }
             OutlinedButton(
+                onClick = { musicPicker.launch(arrayOf("audio/*")) },
+                enabled = !scanning,
+                shape = RoundedCornerShape(24.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text("Import music")
+            }
+            OutlinedButton(
                 onClick = { folderPicker.launch(null) },
                 enabled = !scanning,
                 shape = RoundedCornerShape(24.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Text("Add folder")
             }
@@ -190,7 +216,7 @@ fun LocalLibraryView(
         }
         if (!scanning && items.isEmpty()) {
             Text(
-                text = "No music on this phone yet.\nScan phone storage or add a folder.",
+                text = "No music on this phone yet.\nImport music, add a folder, or scan phone storage.",
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(32.dp),
@@ -205,11 +231,20 @@ fun LocalLibraryView(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(LocalTab.values().toList()) { t ->
+                    val glass = isGlassTheme()
                     FilterChip(
                         selected = tab == t,
                         onClick = { tab = t },
                         label = { Text(t.label) },
-                        colors = FilterChipDefaults.filterChipColors(
+                        border = if (glass) null else FilterChipDefaults.filterChipBorder(enabled = true, selected = tab == t),
+                        colors = if (glass) {
+                            FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                containerColor = LocalAlbumColors.current.surfaceTint.copy(alpha = 0.28f),
+                                labelColor = Color.White
+                            )
+                        } else FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.onBackground,
                             selectedLabelColor = MaterialTheme.colorScheme.background,
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -229,7 +264,7 @@ fun LocalLibraryView(
     }
 
     if (showRationale) {
-        AlertDialog(
+        AlbumAlertDialog(
             onDismissRequest = {
                 showRationale = false
                 pendingScan = false
@@ -352,11 +387,14 @@ private fun LocalSongs(
             ) { index, item ->
                 val track = tracks[index]
                 var menu by remember(item.key) { mutableStateOf(false) }
+                val glass = isGlassTheme()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = if (glass) 10.dp else 0.dp, vertical = 3.dp)
+                        .then(if (glass) Modifier.glassRow(RoundedCornerShape(18.dp)) else Modifier)
                         .clickable { onPlay(tracks, index) }
-                        .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        .padding(start = if (glass) 8.dp else 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     ThumbImage(track.thumbs, Modifier.size(56.dp), minPx = 120)
@@ -416,7 +454,7 @@ private fun LocalSongs(
                     }
                 }
             }
-            item(key = "local-bottom") { Spacer(Modifier.height(24.dp)) }
+            item(key = "local-bottom") { Spacer(Modifier.height(LocalBottomInset.current + 24.dp)) }
         }
     }
 }
@@ -431,11 +469,14 @@ private fun LocalArtists(items: List<LocalTrack>, onPlay: (List<Track>, Int) -> 
     LazyColumn(Modifier.fillMaxSize()) {
         items(groups, key = { it.first }, contentType = { "local-artist" }) { (name, songs) ->
             val totalMs = songs.sumOf { it.durationMs }
+            val glass = isGlassTheme()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = if (glass) 10.dp else 0.dp, vertical = 3.dp)
+                    .then(if (glass) Modifier.glassRow(RoundedCornerShape(18.dp)) else Modifier)
                     .clickable { onPlay(songs.map { LocalLibrary.toTrack(it) }, 0) }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = if (glass) 10.dp else 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 InitialAvatar(name = name, modifier = Modifier.size(52.dp), textSize = 20.sp)
@@ -462,7 +503,7 @@ private fun LocalArtists(items: List<LocalTrack>, onPlay: (List<Track>, Int) -> 
                 )
             }
         }
-        item(key = "local-artists-bottom") { Spacer(Modifier.height(24.dp)) }
+        item(key = "local-artists-bottom") { Spacer(Modifier.height(LocalBottomInset.current + 24.dp)) }
     }
 }
 
@@ -545,11 +586,14 @@ private fun LocalPlaylists(items: List<LocalTrack>, onPlay: (List<Track>, Int) -
     LazyColumn(Modifier.fillMaxSize()) {
         items(groups, key = { it.first }, contentType = { "local-folder" }) { (name, songs) ->
             val totalMs = songs.sumOf { it.durationMs }
+            val glass = isGlassTheme()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = if (glass) 10.dp else 0.dp, vertical = 3.dp)
+                    .then(if (glass) Modifier.glassRow(RoundedCornerShape(18.dp)) else Modifier)
                     .clickable { onPlay(songs.map { LocalLibrary.toTrack(it) }, 0) }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = if (glass) 10.dp else 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 InitialAvatar(name = name, modifier = Modifier.size(52.dp), textSize = 20.sp)
@@ -576,6 +620,6 @@ private fun LocalPlaylists(items: List<LocalTrack>, onPlay: (List<Track>, Int) -
                 )
             }
         }
-        item(key = "local-playlists-bottom") { Spacer(Modifier.height(24.dp)) }
+        item(key = "local-playlists-bottom") { Spacer(Modifier.height(LocalBottomInset.current + 24.dp)) }
     }
 }

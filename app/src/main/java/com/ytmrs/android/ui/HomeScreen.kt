@@ -1,5 +1,12 @@
 package com.ytmrs.android.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +47,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,7 +73,10 @@ fun HomeScreen(
         state = refreshState,
         onRefresh = { vm.refresh() }
     ) {
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = LocalTabBottomReserved.current + 16.dp)
+    ) {
         item { HomeHeader(vm, onJam = { showJam = true }) }
         item {
             RegionChips(
@@ -78,7 +90,7 @@ fun HomeScreen(
         // Recently played songs, kept on the phone.
         if (vm.recents.isNotEmpty()) {
             item {
-                Column(Modifier.padding(bottom = 4.dp)) {
+                Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -98,8 +110,14 @@ fun HomeScreen(
                             fontSize = 11.sp
                         )
                     }
-                    vm.recents.take(6).forEachIndexed { i, track ->
-                        TrackRow(track, onClick = { onPlay(vm.recents, i) })
+                    // Recents as song cards.
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        itemsIndexed(vm.recents.take(8)) { i, track ->
+                            BigSongCard(track = track, onClick = { onPlay(vm.recents, i) })
+                        }
                     }
                 }
             }
@@ -180,12 +198,25 @@ fun HomeScreen(
                                     selected = chip.selected,
                                     onClick = { vm.onChip(chip) },
                                     label = { Text(chip.title) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.onBackground,
-                                        selectedLabelColor = MaterialTheme.colorScheme.background,
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                        labelColor = MaterialTheme.colorScheme.onSurface
-                                    )
+                                    border = if (LocalThemeStyle.current == AppThemeStyle.GLASS) null else FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = chip.selected
+                                    ),
+                                    colors = if (LocalThemeStyle.current == AppThemeStyle.GLASS) {
+                                        FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                            containerColor = LocalAlbumColors.current.surfaceTint.copy(alpha = 0.28f),
+                                            labelColor = Color.White
+                                        )
+                                    } else {
+                                        FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.onBackground,
+                                            selectedLabelColor = MaterialTheme.colorScheme.background,
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            labelColor = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
                                 )
                             }
                         }
@@ -199,7 +230,7 @@ fun HomeScreen(
                 }
             }
         }
-        item { Spacer(Modifier.height(16.dp)) }
+        item { Spacer(Modifier.height(LocalBottomInset.current + 16.dp)) }
     }
     }
     if (showJam) {
@@ -212,36 +243,78 @@ private fun HomeHeader(vm: HomeViewModel, onJam: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
+            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = "ytm-android",
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "Songs near you: ${vm.region.label}",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp
+        HomeLogo()
+        Spacer(Modifier.weight(1f))
+        HeaderIconButton(Icons.Rounded.Groups, "Listen Together", onJam)
+        HeaderIconButton(Icons.Default.Refresh, "Refresh Home", vm::refresh)
+    }
+}
+
+/**
+ * App logo: red rounded badge with a smiling face. The eyes blink now and then.
+ */
+@Composable
+private fun HomeLogo(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "homeLogo")
+    val blink by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = 4600
+                1f at 0 using LinearEasing
+                1f at 3900 using LinearEasing
+                0.08f at 4020 using LinearEasing
+                1f at 4160 using LinearEasing
+                1f at 4600 using LinearEasing
+            },
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "logoBlink"
+    )
+    val badge = MaterialTheme.colorScheme.primary
+    Canvas(
+        modifier = modifier
+            .width(104.dp)
+            .height(44.dp)
+            .graphicsLayer()
+    ) {
+        val w = size.width
+        val h = size.height
+        val corner = h * 0.30f
+        drawRoundRect(
+            color = badge,
+            size = size,
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner, corner)
+        )
+        val eyeR = h * 0.105f
+        val eyeY = h * 0.40f
+        val eyeXs = listOf(w * 0.34f, w * 0.66f)
+        eyeXs.forEach { cx ->
+            drawOval(
+                color = Color.White,
+                topLeft = androidx.compose.ui.geometry.Offset(cx - eyeR, eyeY - eyeR * blink),
+                size = androidx.compose.ui.geometry.Size(eyeR * 2f, eyeR * 2f * blink)
             )
         }
-        IconButton(onClick = onJam) {
-            Icon(
-                imageVector = Icons.Rounded.Groups,
-                contentDescription = "Listen Together",
-                tint = MaterialTheme.colorScheme.onSurface
+        // Smile: white arc, open at the top like the launch logo.
+        val smileR = h * 0.20f
+        val smileTop = h * 0.48f
+        drawArc(
+            color = Color.White,
+            startAngle = 20f,
+            sweepAngle = 140f,
+            useCenter = false,
+            topLeft = androidx.compose.ui.geometry.Offset(w * 0.5f - smileR, smileTop),
+            size = androidx.compose.ui.geometry.Size(smileR * 2f, smileR * 1.7f),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = h * 0.085f,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
             )
-        }
-        IconButton(onClick = vm::refresh) {
-            Icon(
-                imageVector = Icons.Default.Refresh,
-                contentDescription = "Refresh Home",
-                tint = MaterialTheme.colorScheme.onSurface
-            )
-        }
+        )
     }
 }
 
@@ -262,12 +335,25 @@ private fun RegionChips(selected: String, onSelect: (String) -> Unit) {
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                     )
                 },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    labelColor = MaterialTheme.colorScheme.onSurface
-                )
+                border = if (LocalThemeStyle.current == AppThemeStyle.GLASS) null else FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isSelected
+                ),
+                colors = if (LocalThemeStyle.current == AppThemeStyle.GLASS) {
+                    FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = LocalAlbumColors.current.surfaceTint.copy(alpha = 0.28f),
+                        labelColor = Color.White
+                    )
+                } else {
+                    FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        labelColor = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             )
         }
     }

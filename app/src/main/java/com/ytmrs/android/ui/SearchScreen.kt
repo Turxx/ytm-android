@@ -371,7 +371,6 @@ private fun TopResultCard(card: Card, onOpen: (Target) -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.surface)
                 .clickable { onOpen(card.target) }
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically

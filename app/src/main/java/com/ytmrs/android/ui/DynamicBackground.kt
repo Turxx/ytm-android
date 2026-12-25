@@ -48,7 +48,13 @@ object DynamicBackgroundPrefs {
 fun DynamicBackground(
     thumbs: List<Thumb>,
     playing: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    glass: Boolean = false,
+    tint: AlbumColors? = null,
+    artAlpha: Float = if (glass) 0.75f else 1f,
+    overlayTop: Float = 0.88f,
+    overlayMid: Float = 0.84f,
+    overlayBottom: Float = 0.92f
 ) {
     // A smaller cover is enough under the heavy blur, and it costs less to draw.
     val url = remember(thumbs) { thumbUrl(thumbs, 360) }
@@ -94,23 +100,43 @@ fun DynamicBackground(
                         translationX = driftX * density
                         translationY = driftY * density
                         rotationZ = rotation
+                        alpha = artAlpha
                     }
                     .blur(32.dp)
             )
         }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0xB30A0A0D),
-                            Color(0xD90A0A0D),
-                            Color(0xF50A0A0D)
+        if (glass) {
+            // Glass: the moving art shows through the same bright album gradient,
+            // so white text keeps 4.5:1 contrast on light and dark artwork.
+            val album = tint ?: LocalAlbumColors.current
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                album.gradientTop.copy(alpha = overlayTop),
+                                album.gradientMid.copy(alpha = overlayMid),
+                                album.gradientBottom.copy(alpha = overlayBottom)
+                            )
                         )
                     )
-                )
-        )
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xB30A0A0D),
+                                Color(0xD90A0A0D),
+                                Color(0xF50A0A0D)
+                            )
+                        )
+                    )
+            )
+        }
     }
 }
 

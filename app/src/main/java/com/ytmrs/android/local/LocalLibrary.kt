@@ -20,6 +20,7 @@ object LocalLibrary {
     private const val PREFIX = "local:"
     private const val PREFS = "ytm_local"
     private const val TREES = "saf_trees"
+    private const val FILES = "saf_files"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -81,6 +82,7 @@ object LocalLibrary {
     }
 
     fun startScan(context: Context) {
+        if (scanning) return
         val app = context.applicationContext
         scope.launch { LocalScanner.scan(app) }
     }
@@ -101,6 +103,17 @@ object LocalLibrary {
 
     fun trees(context: Context): Set<String> =
         prefs(context).getStringSet(TREES, emptySet())?.toSet() ?: emptySet()
+
+    /** Single audio files imported with the system file picker. */
+    fun addFiles(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val set = files(context).toMutableSet()
+        uris.forEach { set.add(it.toString()) }
+        prefs(context).edit().putStringSet(FILES, set).apply()
+    }
+
+    fun files(context: Context): Set<String> =
+        prefs(context).getStringSet(FILES, emptySet())?.toSet() ?: emptySet()
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

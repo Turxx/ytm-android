@@ -3,6 +3,7 @@ package com.ytmrs.android.ui
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.widget.Toast
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.view.OrientationEventListener
@@ -40,6 +41,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Download
@@ -55,8 +57,9 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.ThumbUpOffAlt
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -69,6 +72,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -87,6 +91,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -133,8 +138,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-private data class ArtworkPalette(val top: Color, val bottom: Color)
-
 /** Video availability checked this session, by song id. */
 private val videoAvailableCache = mutableMapOf<String, Boolean>()
 
@@ -151,44 +154,6 @@ private fun blend(a: Color, b: Color, t: Float): Color {
         blue = a.blue + (b.blue - a.blue) * f,
         alpha = 1f
     )
-}
-
-/** Palette colors taken from the artwork, used for the animated background gradient. */
-@Composable
-private fun rememberArtworkPalette(track: Track): ArtworkPalette {
-    val context = LocalContext.current
-    val url = remember(track.thumbs) { thumbUrlHigh(track.thumbs) }
-    val fallback = ArtworkPalette(Color(0xFF34372A), Color(0xFF101109))
-    var colors by remember { mutableStateOf(fallback) }
-    LaunchedEffect(url, track.id) {
-        if (url.isNullOrBlank()) {
-            colors = fallback
-            return@LaunchedEffect
-        }
-        val result = withContext(Dispatchers.IO) {
-            runCatching {
-                val req = ImageRequest.Builder(context).data(url).allowHardware(false).build()
-                val drawable = Coil.imageLoader(context).execute(req).drawable
-                val bitmap = (drawable as? BitmapDrawable)?.bitmap
-                    ?.let { it.copy(Bitmap.Config.ARGB_8888, false) }
-                    ?: return@runCatching null
-                Palette.from(bitmap).maximumColorCount(8).generate()
-            }.getOrNull()
-        }
-        val palette = result ?: return@LaunchedEffect
-        val swatch = palette.dominantSwatch
-            ?: palette.vibrantSwatch
-            ?: palette.mutedSwatch
-            ?: palette.lightVibrantSwatch
-            ?: palette.darkMutedSwatch
-            ?: return@LaunchedEffect
-        val base = Color(swatch.rgb)
-        colors = ArtworkPalette(
-            top = blend(base, Color.Black, 0.30f),
-            bottom = blend(base, Color.Black, 0.68f)
-        )
-    }
-    return colors
 }
 
 /**
@@ -285,13 +250,18 @@ fun NowPlayingScreen(
                 CoreClient.persistSession()
             } catch (e: Exception) {
                 rating = before
-                accountVm.notice(e.message ?: "Could not change the rating")
+                val msg = e.message ?: "Could not change the rating"
+                accountVm.notice(msg)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
     val onToggleLike: () -> Unit = {
         if (!accountVm.state.signedIn) {
             accountVm.notice("Sign in to like songs.")
+            Toast.makeText(context, "Sign in to like songs.", Toast.LENGTH_SHORT).show()
         } else if (liked) {
             changeRating(Rating.INDIFFERENT) { CoreClient.io { like(track.id, false) } }
         } else {
@@ -301,6 +271,7 @@ fun NowPlayingScreen(
     val onToggleDislike: () -> Unit = {
         if (!accountVm.state.signedIn) {
             accountVm.notice("Sign in to dislike songs.")
+            Toast.makeText(context, "Sign in to dislike songs.", Toast.LENGTH_SHORT).show()
         } else if (disliked) {
             changeRating(Rating.INDIFFERENT) { CoreClient.io { like(track.id, false) } }
         } else {
@@ -384,9 +355,20 @@ fun NowPlayingScreen(
         }
     }
 
-    val palette = rememberArtworkPalette(track)
-    val bgTop by animateColorAsState(palette.top, tween(700), label = "npTop")
-    val bgBottom by animateColorAsState(palette.bottom, tween(700), label = "npBottom")
+    val style = LocalThemeStyle.current
+    val glassNowPlaying = style == AppThemeStyle.GLASS
+    val baseColors = LocalAlbumColors.current
+    // Glass Now Playing always follows the current album artwork, even when a
+    // fixed theme colour or "Match colors to album art" off is set.
+    val artColors = rememberAlbumColors(track, enabled = true, style = style)
+    val npTarget = if (glassNowPlaying) {
+        artColors ?: defaultAlbumColors(AppThemeStyle.GLASS)
+    } else {
+        artColors ?: baseColors
+    }
+    val npColors = animateAlbumColors(npTarget, 600)
+    val bgTop = npColors.gradientTop
+    val bgBottom = npColors.gradientBottom
     val queueProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(queueOpen) {
         queueProgress.animateTo(if (queueOpen) 1f else 0f, tween(320))
@@ -423,6 +405,9 @@ fun NowPlayingScreen(
         )
     }
 
+    CompositionLocalProvider(
+        LocalAlbumColors provides if (glassNowPlaying) npColors else baseColors
+    ) {
     Box(
         Modifier
             .fillMaxSize()
@@ -539,6 +524,7 @@ fun NowPlayingScreen(
                             track = track,
                             state = state,
                             onOpenArtist = onOpenArtist,
+                            onBack = onCollapse,
                             fullscreen = fullscreen,
                             onFullscreen = { fullscreen = true },
                             videoAvailable = videoAvailable,
@@ -683,6 +669,7 @@ fun NowPlayingScreen(
             }
         )
     }
+    }
 }
 
 @Composable
@@ -691,13 +678,37 @@ private fun PlayerTopContent(
     track: Track,
     state: PlaybackState,
     onOpenArtist: (String) -> Unit,
+    onBack: () -> Unit,
     fullscreen: Boolean,
     onFullscreen: () -> Unit,
     videoAvailable: Boolean,
     onPlayVideo: () -> Unit,
     trailing: @Composable () -> Unit
 ) {
+    val context = LocalContext.current
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { shareTrack(context, track) }, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Share,
+                    contentDescription = "Share song",
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
         Spacer(Modifier.height(2.dp))
         Text(
             text = "Playing from ${state.source}",
@@ -711,12 +722,24 @@ private fun PlayerTopContent(
         if (videoAvailable && state.videoHeight <= 0) {
             Spacer(Modifier.height(6.dp))
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Row(
-                    modifier = Modifier
+                val chipModifier = if (LocalThemeStyle.current == AppThemeStyle.GLASS) {
+                    Modifier
+                        .glassSurface(
+                            shape = RoundedCornerShape(50),
+                            tint = LocalAlbumColors.current.surfaceTint,
+                            radius = 24.dp
+                        )
+                        .clickable { onPlayVideo() }
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                } else {
+                    Modifier
                         .clip(RoundedCornerShape(50))
                         .background(Color.Black.copy(alpha = 0.40f))
                         .clickable { onPlayVideo() }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                }
+                Row(
+                    modifier = chipModifier,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -824,7 +847,7 @@ private fun TrackActions(
         if (canRate) {
             IconButton(onClick = onToggleLike) {
                 Icon(
-                    imageVector = if (liked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    imageVector = if (liked) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
                     contentDescription = if (liked) "Remove like" else "Like",
                     tint = Color.White,
                     modifier = Modifier.size(26.dp)
@@ -1017,12 +1040,28 @@ private fun PlayerBottomBlock(
                 iconHeight = 22.dp
             )
             Spacer(Modifier.width(22.dp))
-            PlayPauseButton(
-                playing = state.playing,
-                loading = state.loading || state.buffering,
-                onClick = { playback.togglePlayPause() },
-                buttonSize = 64.dp
-            )
+            if (LocalThemeStyle.current == AppThemeStyle.GLASS) {
+                Box(
+                    modifier = Modifier
+                        .glassCircle(tint = LocalAlbumColors.current.surfaceTint, strong = true)
+                        .padding(7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PlayPauseButton(
+                        playing = state.playing,
+                        loading = state.loading || state.buffering,
+                        onClick = { playback.togglePlayPause() },
+                        buttonSize = 64.dp
+                    )
+                }
+            } else {
+                PlayPauseButton(
+                    playing = state.playing,
+                    loading = state.loading || state.buffering,
+                    onClick = { playback.togglePlayPause() },
+                    buttonSize = 64.dp
+                )
+            }
             Spacer(Modifier.width(22.dp))
             SkipButton(
                 previous = false,
@@ -1044,10 +1083,21 @@ private fun PlayerBottomBlock(
             }
             Spacer(Modifier.weight(1f))
             Row(
-                modifier = Modifier
-                    .height(46.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.14f)),
+                modifier = if (LocalThemeStyle.current == AppThemeStyle.GLASS) {
+                    Modifier
+                        .height(46.dp)
+                        .glassSurface(
+                            shape = RoundedCornerShape(50),
+                            tint = LocalAlbumColors.current.surfaceTint,
+                            strong = true,
+                            radius = 26.dp
+                        )
+                } else {
+                    Modifier
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.14f))
+                },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onOpenOutput, modifier = Modifier.size(50.dp)) {
@@ -1133,7 +1183,13 @@ private fun PlayerProgress(playback: PlaybackManager) {
     else if (duration > 0) (state.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
     val elapsed = if (dragging) (dragFraction * duration).toLong() else state.positionMs.coerceAtLeast(0L)
     val remaining = if (duration > 0) (duration - elapsed).coerceAtLeast(0L) else 0L
-    val barHeight by animateDpAsState(if (dragging) 9.dp else 5.dp, tween(140), label = "seekThick")
+    val glass = LocalThemeStyle.current == AppThemeStyle.GLASS
+    val accent = LocalAlbumColors.current.accent
+    val barHeight by animateDpAsState(
+        if (glass) (if (dragging) 34.dp else 30.dp) else if (dragging) 9.dp else 5.dp,
+        tween(140),
+        label = "seekThick"
+    )
 
     Column(Modifier.fillMaxWidth()) {
         Box(
@@ -1163,6 +1219,34 @@ private fun PlayerProgress(playback: PlaybackManager) {
             contentAlignment = Alignment.CenterStart
         ) {
             Canvas(Modifier.fillMaxWidth().height(barHeight)) {
+                if (glass) {
+                    // Waveform seek bar: soft rounded bars, filled in the album accent.
+                    val w = size.width * fraction
+                    val bars = 46
+                    val gap = size.width / (bars * 2.1f)
+                    val barW = ((size.width - gap * (bars - 1)) / bars).coerceAtLeast(1.5f)
+                    val cy = size.height / 2f
+                    for (i in 0 until bars) {
+                        val t = i / (bars - 1f)
+                        val wave = kotlin.math.abs(kotlin.math.sin(i * 0.63f) + 0.55f * kotlin.math.sin(i * 1.37f + 1f))
+                        val h = size.height * (0.22f + 0.78f * (wave / 1.55f).coerceIn(0f, 1f))
+                        val x = i * (barW + gap) + barW / 2f
+                        val played = x <= w
+                        drawLine(
+                            color = if (played) accent else Color.White.copy(alpha = 0.28f),
+                            start = Offset(x, cy - h / 2f),
+                            end = Offset(x, cy + h / 2f),
+                            strokeWidth = barW,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                    if (dragging) {
+                        val cx = w.coerceIn(0f, size.width)
+                        drawCircle(color = Color.White, radius = 7.dp.toPx(), center = Offset(cx, cy))
+                        drawCircle(color = accent, radius = 5.dp.toPx(), center = Offset(cx, cy))
+                    }
+                    return@Canvas
+                }
                 val r = size.height / 2f
                 val cy = size.height / 2f
                 // Track.

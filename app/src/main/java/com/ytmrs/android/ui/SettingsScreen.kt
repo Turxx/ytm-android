@@ -141,7 +141,6 @@ private fun SettingsMain(homeVm: HomeViewModel, onOpen: (String) -> Unit, onOpen
     val playback = remember { PlaybackManager.get(context) }
     val playbackState = playback.state
     var autoplayWindow by remember { mutableIntStateOf(AutoplayPrefs.window(context)) }
-    val dynamicOn = remember { mutableStateOf(DynamicBackgroundPrefs.enabled(context)) }
     val autoLock by LyricsCoordinator.autoLock.collectAsState()
     val translateOn by LyricsCoordinator.translateEnabled.collectAsState()
     val translateLang by LyricsCoordinator.translateLanguage.collectAsState()
@@ -154,7 +153,6 @@ private fun SettingsMain(homeVm: HomeViewModel, onOpen: (String) -> Unit, onOpen
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 cacheBytes = AppStorage.cacheBytes(context)
-                dynamicOn.value = DynamicBackgroundPrefs.enabled(context)
                 autoplayWindow = AutoplayPrefs.window(context)
                 jellyfinOn = JellyfinStore.isLoggedIn(context)
             }
@@ -175,7 +173,7 @@ private fun SettingsMain(homeVm: HomeViewModel, onOpen: (String) -> Unit, onOpen
         },
         lyricsSummary = "Translation ${if (translateOn) "on ($langLabel)" else "off"} · " +
             "${fullBg.label} background · Lock screen ${if (autoLock) "on" else "off"}",
-        appearanceSummary = "Dynamic background ${if (dynamicOn.value) "on" else "off"}",
+        appearanceSummary = "Colors and background",
         homeSummary = "Home region: ${homeVm.region.label} · Import playlists",
         jellyfinSummary = if (jellyfinOn) {
             "Signed in · ${JellyfinStore.serverUrl(context).ifBlank { "your server" }}"
@@ -212,53 +210,107 @@ private fun SettingsMainContent(
             fontSize = 26.sp,
             fontWeight = FontWeight.Bold,
             lineHeight = 30.sp,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp)
+            style = if (LocalThemeStyle.current == AppThemeStyle.GLASS) androidx.compose.ui.text.TextStyle(
+                shadow = androidx.compose.ui.graphics.Shadow(
+                    color = Color.Black.copy(alpha = 0.35f),
+                    offset = androidx.compose.ui.geometry.Offset(0f, 2f),
+                    blurRadius = 8f
+                )
+            ) else androidx.compose.ui.text.TextStyle.Default,
+            modifier = Modifier.padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 6.dp)
         )
-        Column(Modifier.fillMaxWidth()) {
-            NavigationRow(
-                icon = Icons.Rounded.PlayCircle,
-                title = "Playback",
-                summary = playbackSummary,
-                onClick = onPlayback
-            )
-            RowDivider()
-            NavigationRow(
-                icon = Icons.Rounded.Lyrics,
-                title = "Lyrics",
-                summary = lyricsSummary,
-                onClick = onLyrics
-            )
-            RowDivider()
-            NavigationRow(
-                icon = Icons.Rounded.Palette,
-                title = "Appearance",
-                summary = appearanceSummary,
-                onClick = onAppearance
-            )
-            RowDivider()
-            NavigationRow(
-                icon = Icons.Rounded.Home,
-                title = "Home and import",
-                summary = homeSummary,
-                onClick = onHomeImport
-            )
-            RowDivider()
-            NavigationRow(
-                icon = Icons.Rounded.Cloud,
-                title = "Jellyfin",
-                summary = jellyfinSummary,
-                onClick = onJellyfin
-            )
-            RowDivider()
-            NavigationRow(
-                icon = Icons.Rounded.Info,
-                title = "About",
-                summary = aboutSummary,
-                onClick = onAbout
-            )
-            RowDivider()
+        val glass = LocalThemeStyle.current == AppThemeStyle.GLASS
+        if (glass) {
+            // Subtle translucent group, no heavy borders or dividers.
+            GlassCard(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(26.dp),
+                radius = 26.dp
+            ) {
+                NavigationRow(
+                    icon = Icons.Rounded.PlayCircle,
+                    title = "Playback",
+                    summary = playbackSummary,
+                    onClick = onPlayback
+                )
+                NavigationRow(
+                    icon = Icons.Rounded.Lyrics,
+                    title = "Lyrics",
+                    summary = lyricsSummary,
+                    onClick = onLyrics
+                )
+                NavigationRow(
+                    icon = Icons.Rounded.Palette,
+                    title = "Appearance",
+                    summary = appearanceSummary,
+                    onClick = onAppearance
+                )
+                NavigationRow(
+                    icon = Icons.Rounded.Home,
+                    title = "Home and import",
+                    summary = homeSummary,
+                    onClick = onHomeImport
+                )
+                NavigationRow(
+                    icon = Icons.Rounded.Cloud,
+                    title = "Jellyfin",
+                    summary = jellyfinSummary,
+                    onClick = onJellyfin
+                )
+                NavigationRow(
+                    icon = Icons.Rounded.Info,
+                    title = "About",
+                    summary = aboutSummary,
+                    onClick = onAbout
+                )
+            }
+        } else {
+            Column(Modifier.fillMaxWidth()) {
+                NavigationRow(
+                    icon = Icons.Rounded.PlayCircle,
+                    title = "Playback",
+                    summary = playbackSummary,
+                    onClick = onPlayback
+                )
+                RowDivider()
+                NavigationRow(
+                    icon = Icons.Rounded.Lyrics,
+                    title = "Lyrics",
+                    summary = lyricsSummary,
+                    onClick = onLyrics
+                )
+                RowDivider()
+                NavigationRow(
+                    icon = Icons.Rounded.Palette,
+                    title = "Appearance",
+                    summary = appearanceSummary,
+                    onClick = onAppearance
+                )
+                RowDivider()
+                NavigationRow(
+                    icon = Icons.Rounded.Home,
+                    title = "Home and import",
+                    summary = homeSummary,
+                    onClick = onHomeImport
+                )
+                RowDivider()
+                NavigationRow(
+                    icon = Icons.Rounded.Cloud,
+                    title = "Jellyfin",
+                    summary = jellyfinSummary,
+                    onClick = onJellyfin
+                )
+                RowDivider()
+                NavigationRow(
+                    icon = Icons.Rounded.Info,
+                    title = "About",
+                    summary = aboutSummary,
+                    onClick = onAbout
+                )
+                RowDivider()
+            }
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(LocalBottomInset.current + 24.dp))
     }
 }
 
@@ -813,7 +865,6 @@ private fun AboutSettingsPage(onBack: () -> Unit) {
     var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
     val downloadState by UpdateChecker.downloadState.collectAsState()
     var cacheBytes by remember { mutableLongStateOf(AppStorage.cacheBytes(context)) }
-    var showPandaDebug by remember { mutableStateOf(false) }
 
     fun checkUpdates() {
         if (updateState is UpdateUiState.Checking) return
@@ -980,47 +1031,6 @@ private fun AboutSettingsPage(onBack: () -> Unit) {
                 }
             )
         }
-        SettingsGroup("Mascot debug") {
-            ActionRow(
-                title = "Test panda states",
-                subtitle = "Triggers each mascot animation state.",
-                onClick = { showPandaDebug = true }
-            )
-        }
-    }
-    if (showPandaDebug) {
-        AlertDialog(
-            onDismissRequest = { showPandaDebug = false },
-            title = { Text("Panda states") },
-            text = {
-                Column {
-                    PandaState.values().toList().chunked(3).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            row.forEach { state ->
-                                TextButton(onClick = {
-                                    PandaDebug.trigger(state)
-                                    showPandaDebug = false
-                                }) {
-                                    Text(
-                                        state.name.lowercase().replaceFirstChar { it.uppercase() },
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    TextButton(onClick = {
-                        PandaDebug.triggerAsk()
-                        showPandaDebug = false
-                    }) {
-                        Text("Ask bubble", fontSize = 12.sp)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showPandaDebug = false }) { Text("Close") }
-            }
-        )
     }
 }
 

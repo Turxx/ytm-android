@@ -24,22 +24,7 @@ import java.util.concurrent.TimeUnit
  */
 @UnstableApi
 class ChunkedHttpDataSource(private val userAgent: String) : BaseDataSource(/* isNetwork = */ true) {
-
-    /** googlevideo may refuse IPv6 clients; use IPv4 when it is there. */
-    private val ipv4Dns = object : Dns {
-        override fun lookup(hostname: String): List<InetAddress> {
-            val all = Dns.SYSTEM.lookup(hostname)
-            val v4 = all.filterIsInstance<Inet4Address>()
-            return if (v4.isNotEmpty()) v4 else all
-        }
-    }
-    private val http = OkHttpClient.Builder()
-        .dns(ipv4Dns)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val http get() = sharedHttp
 
     private var uri: Uri? = null
     private var stream: InputStream? = null
@@ -213,7 +198,27 @@ class ChunkedHttpDataSource(private val userAgent: String) : BaseDataSource(/* i
     }
 
     companion object {
-        private const val CHUNK = 128 * 1024L
-        private const val MAX_TRIES = 4
+        private const val CHUNK = 512 * 1024L
+        private const val MAX_TRIES = 3
+
+        /** googlevideo may refuse IPv6 clients; use IPv4 when it is there. */
+        private val ipv4Dns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val all = Dns.SYSTEM.lookup(hostname)
+                val v4 = all.filterIsInstance<Inet4Address>()
+                return if (v4.isNotEmpty()) v4 else all
+            }
+        }
+
+        /** One client for all data sources: no new pool or TLS setup per song. */
+        private val sharedHttp: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .dns(ipv4Dns)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
     }
 }

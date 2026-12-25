@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -83,7 +84,7 @@ fun PandaMascot(
     showShadow: Boolean = false,
     forceBlink: Boolean = false,
 ) {
-    Canvas(modifier) {
+    Canvas(modifier.graphicsLayer()) {
         val t = clock()
         val cyc = cycle()
         val u = size.minDimension / 100f
@@ -557,7 +558,7 @@ fun CatMascot(
     glasses: Boolean = false,
     forceBlink: Boolean = false,
 ) {
-    Canvas(modifier) {
+    Canvas(modifier.graphicsLayer()) {
         val t = clock()
         val cyc = cycle()
         val u = size.minDimension / 100f
@@ -769,7 +770,7 @@ fun DancingCompanion(playing: Boolean, modifier: Modifier = Modifier) {
     val noteColor = MaterialTheme.colorScheme.primary
     val amplitude = if (playing) 1f else 0.25f
 
-    Canvas(modifier) {
+    Canvas(modifier.graphicsLayer()) {
         val w = size.width
         val h = size.height
         val cx = w * 0.5f
