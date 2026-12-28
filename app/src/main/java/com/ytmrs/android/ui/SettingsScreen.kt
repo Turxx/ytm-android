@@ -66,6 +66,8 @@ import com.ytmrs.android.lyrics.LyricsBackdrop
 import com.ytmrs.android.lyrics.LyricsCoordinator
 import com.ytmrs.android.lyrics.LyricsProvider
 import com.ytmrs.android.lyrics.LyricsStatus
+import com.ytmrs.android.playback.AudioPrefs
+import com.ytmrs.android.playback.AudioQuality
 import com.ytmrs.android.playback.AutoplayPrefs
 import com.ytmrs.android.jellyfin.JellyfinStore
 import com.ytmrs.android.playback.PlaybackManager
@@ -141,6 +143,7 @@ private fun SettingsMain(homeVm: HomeViewModel, onOpen: (String) -> Unit, onOpen
     val playback = remember { PlaybackManager.get(context) }
     val playbackState = playback.state
     var autoplayWindow by remember { mutableIntStateOf(AutoplayPrefs.window(context)) }
+    var audioQuality by remember { mutableStateOf(AudioPrefs.get(context)) }
     val autoLock by LyricsCoordinator.autoLock.collectAsState()
     val translateOn by LyricsCoordinator.translateEnabled.collectAsState()
     val translateLang by LyricsCoordinator.translateLanguage.collectAsState()
@@ -154,6 +157,7 @@ private fun SettingsMain(homeVm: HomeViewModel, onOpen: (String) -> Unit, onOpen
             if (event == Lifecycle.Event.ON_RESUME) {
                 cacheBytes = AppStorage.cacheBytes(context)
                 autoplayWindow = AutoplayPrefs.window(context)
+                audioQuality = AudioPrefs.get(context)
                 jellyfinOn = JellyfinStore.isLoggedIn(context)
             }
         }
@@ -165,7 +169,9 @@ private fun SettingsMain(homeVm: HomeViewModel, onOpen: (String) -> Unit, onOpen
 
     SettingsMainContent(
         playbackSummary = buildString {
-            append("Background ")
+            append("Audio ")
+            append(audioQuality.label)
+            append(" · Background ")
             append(if (backgroundAllowed) "allowed" else "restricted")
             append(" · Autoplay ")
             append(if (playbackState.autoplay) "on" else "off")
@@ -354,8 +360,49 @@ private fun PlaybackSettingsPage(onBack: () -> Unit) {
     var showBatteryHelp by remember { mutableStateOf(false) }
     var showOemTips by remember { mutableStateOf(false) }
     var autoplayWindow by remember { mutableIntStateOf(AutoplayPrefs.window(context)) }
+    var audioQuality by remember { mutableStateOf(AudioPrefs.get(context)) }
+    var headphoneBoost by remember { mutableStateOf(AudioPrefs.headphoneBoost(context)) }
 
     SettingsPage(title = "Playback", onBack = onBack) {
+        SettingsGroup("Audio quality") {
+            ValueRow(
+                title = "Streaming quality",
+                subtitle = audioQuality.summary,
+                value = audioQuality.label,
+                options = AudioQuality.entries.map {
+                    SettingsOption(it.name, it.label, it.summary)
+                },
+                selectedValue = audioQuality.name,
+                sheetTitle = "Audio quality",
+                onSelect = { value ->
+                    val picked = runCatching { AudioQuality.valueOf(value) }.getOrNull() ?: return@ValueRow
+                    audioQuality = picked
+                    AudioPrefs.set(context, picked)
+                    playback.reapplyAudioQuality()
+                }
+            )
+            SettingsHelper("Auto and Highest try the best direct stream first (Opus, or 256 kbps with YouTube Premium) and fall back to HLS if a network cuts it off.")
+        }
+        SettingsGroup("Headphones") {
+            SwitchRow(
+                title = "Optimise audio for headphones",
+                subtitle = "Uses the highest audio bitrate while wired, USB or Bluetooth headphones are connected. Data saver keeps the low bitrate.",
+                checked = headphoneBoost,
+                onChange = { on ->
+                    headphoneBoost = on
+                    AudioPrefs.setHeadphoneBoost(context, on)
+                    playback.refreshHeadphoneAudio()
+                }
+            )
+            SettingsHelper(
+                if (state.headphones.connected) {
+                    "Connected: ${state.headphones.label()}"
+                } else {
+                    "No headphones connected. Plug in wired or USB headphones, or connect Bluetooth headphones."
+                }
+            )
+            SettingsHelper("Bluetooth codec quality (AAC, LDAC, aptX) is set in Android Bluetooth settings and must be supported by your headphones.")
+        }
         SettingsGroup("Background playback") {
             Row(
                 modifier = Modifier

@@ -26,6 +26,8 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.HighQuality
@@ -126,6 +129,8 @@ import com.ytmrs.android.lyrics.LyricsCoordinator
 import com.ytmrs.android.lyrics.LyricsSource
 import com.ytmrs.android.lyrics.LyricsStatus
 import com.ytmrs.android.lyrics.NowPlayingSmoothLine
+import com.ytmrs.android.playback.AudioPrefs
+import com.ytmrs.android.playback.AudioQuality
 import com.ytmrs.android.playback.PlaybackManager
 import com.ytmrs.android.playback.PlaybackState
 import com.ytmrs.android.playback.RepeatMode
@@ -193,7 +198,8 @@ fun NowPlayingScreen(
     var showJam by remember { mutableStateOf(false) }
     var showRemoveDownload by remember { mutableStateOf(false) }
     var showSources by remember { mutableStateOf(false) }
-    var showQuality by remember { mutableStateOf(false) }
+    var showVideoQuality by remember { mutableStateOf(false) }
+    var showAudioQuality by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
     var originalOrientation by remember { mutableStateOf<Int?>(null) }
     var suppressLandscapeFullscreen by remember { mutableStateOf(false) }
@@ -399,7 +405,8 @@ fun NowPlayingScreen(
             isRemote = isRemote,
             videoOn = state.videoHeight > 0,
             onToggleVideo = { playback.toggleVideo() },
-            onQuality = { showQuality = true },
+            onVideoQuality = { showVideoQuality = true },
+            onAudioQuality = { showAudioQuality = true },
             jamInRoom = jam.inRoom,
             onJam = { showJam = true }
         )
@@ -532,6 +539,8 @@ fun NowPlayingScreen(
                                 playback.toggleVideo()
                                 fullscreen = true
                             },
+                            audioSelectable = isRemote && state.videoHeight <= 0,
+                            onAudioQuality = { showAudioQuality = true },
                             trailing = actions
                         )
                     }
@@ -583,14 +592,14 @@ fun NowPlayingScreen(
             }
         )
     }
-    if (showQuality) {
+    if (showVideoQuality) {
         val pick: (VideoQuality) -> Unit = { quality ->
             VideoPrefs.set(context, quality)
-            showQuality = false
+            showVideoQuality = false
             playback.reapplyVideoQuality()
         }
         AlertDialog(
-            onDismissRequest = { showQuality = false },
+            onDismissRequest = { showVideoQuality = false },
             title = { Text("Video quality") },
             text = {
                 Column {
@@ -617,7 +626,72 @@ fun NowPlayingScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showQuality = false }) { Text("Close") }
+                TextButton(onClick = { showVideoQuality = false }) { Text("Close") }
+            }
+        )
+    }
+    if (showAudioQuality) {
+        val selected = AudioPrefs.get(context)
+        val pick: (AudioQuality) -> Unit = { quality ->
+            AudioPrefs.set(context, quality)
+            showAudioQuality = false
+            playback.reapplyAudioQuality()
+        }
+        AlertDialog(
+            onDismissRequest = { showAudioQuality = false },
+            title = { Text("Audio quality") },
+            text = {
+                Column {
+                    if (state.audioInfo.isNotBlank()) {
+                        Text(
+                            text = "Playing: ${state.audioInfo}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
+                    if (state.headphones.connected) {
+                        val bestOn = AudioPrefs.headphoneBoost(context) && selected != AudioQuality.DATA_SAVER
+                        Text(
+                            text = "Headphones: ${state.headphones.label()}" +
+                                if (bestOn) " · best quality on" else "",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
+                    AudioQuality.entries.forEach { quality ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { pick(quality) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selected == quality,
+                                onClick = { pick(quality) }
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Column {
+                                Text(
+                                    text = quality.label,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = quality.summary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAudioQuality = false }) { Text("Close") }
             }
         )
     }
@@ -672,6 +746,7 @@ fun NowPlayingScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlayerTopContent(
     playback: PlaybackManager,
@@ -683,6 +758,8 @@ private fun PlayerTopContent(
     onFullscreen: () -> Unit,
     videoAvailable: Boolean,
     onPlayVideo: () -> Unit,
+    audioSelectable: Boolean,
+    onAudioQuality: () -> Unit,
     trailing: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -719,42 +796,85 @@ private fun PlayerTopContent(
             textAlign = TextAlign.Center,
             style = TextStyle(shadow = PlayerTextShadow)
         )
-        if (videoAvailable && state.videoHeight <= 0) {
+        val showVideoPill = videoAvailable && state.videoHeight <= 0
+        val showAudioPill = state.audioBadge.isNotBlank()
+        if (showAudioPill || showVideoPill) {
             Spacer(Modifier.height(6.dp))
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                val chipModifier = if (LocalThemeStyle.current == AppThemeStyle.GLASS) {
-                    Modifier
-                        .glassSurface(
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (showAudioPill) {
+                    val audioChipBase = if (LocalThemeStyle.current == AppThemeStyle.GLASS) {
+                        Modifier.glassSurface(
                             shape = RoundedCornerShape(50),
                             tint = LocalAlbumColors.current.surfaceTint,
                             radius = 24.dp
                         )
-                        .clickable { onPlayVideo() }
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.Black.copy(alpha = 0.40f))
-                        .clickable { onPlayVideo() }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                    } else {
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.40f))
+                    }
+                    Row(
+                        modifier = audioChipBase
+                            .then(if (audioSelectable) Modifier.clickable { onAudioQuality() } else Modifier)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = state.audioBadge,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                Row(
-                    modifier = chipModifier,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Movie,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = "Video available",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                if (showVideoPill) {
+                    val chipModifier = if (LocalThemeStyle.current == AppThemeStyle.GLASS) {
+                        Modifier
+                            .glassSurface(
+                                shape = RoundedCornerShape(50),
+                                tint = LocalAlbumColors.current.surfaceTint,
+                                radius = 24.dp
+                            )
+                            .clickable { onPlayVideo() }
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                    } else {
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.40f))
+                            .clickable { onPlayVideo() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    }
+                    Row(
+                        modifier = chipModifier,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Movie,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Video available",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
         }
@@ -839,7 +959,8 @@ private fun TrackActions(
     isRemote: Boolean,
     videoOn: Boolean,
     onToggleVideo: () -> Unit,
-    onQuality: () -> Unit,
+    onVideoQuality: () -> Unit,
+    onAudioQuality: () -> Unit,
     jamInRoom: Boolean,
     onJam: () -> Unit
 ) {
@@ -931,7 +1052,16 @@ private fun TrackActions(
                             leadingIcon = { Icon(Icons.Rounded.HighQuality, contentDescription = null) },
                             onClick = {
                                 onMenuOpenChange(false)
-                                onQuality()
+                                onVideoQuality()
+                            }
+                        )
+                    } else {
+                        DropdownMenuItem(
+                            text = { Text("Audio quality") },
+                            leadingIcon = { Icon(Icons.Rounded.GraphicEq, contentDescription = null) },
+                            onClick = {
+                                onMenuOpenChange(false)
+                                onAudioQuality()
                             }
                         )
                     }

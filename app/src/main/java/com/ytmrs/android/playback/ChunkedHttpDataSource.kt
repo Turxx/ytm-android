@@ -6,6 +6,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -74,8 +75,10 @@ class ChunkedHttpDataSource(private val userAgent: String) : BaseDataSource(/* i
             .header("Range", "bytes=$start-$end")
             .build()
         var lastCode = 0
+        var lastMessage = ""
         var lastReason = ""
         var lastHost = ""
+        var lastHeaders: Map<String, List<String>> = emptyMap()
         for (attempt in 1..MAX_TRIES) {
             val response = try {
                 http.newCall(request).execute()
@@ -120,23 +123,38 @@ class ChunkedHttpDataSource(private val userAgent: String) : BaseDataSource(/* i
                 return
             }
             lastCode = code
+            lastMessage = response.message
+            lastHeaders = response.headers.toMultimap()
             lastHost = response.request.url.host
             lastReason = runCatching {
                 response.body?.string()?.replace('\n', ' ')?.take(120)
             }.getOrNull().orEmpty()
             response.close()
+            if (code == 404 || code == 410) break
             // This network uses two internet lines. A stream URL is tied to
             // one line; a pooled connection on the other line gets 403 or a
             // redirect chain that ends badly. Drop pooled connections so the
             // next try opens a fresh one and can land on the right line.
             http.connectionPool.evictAll()
-            if (attempt < MAX_TRIES) Thread.sleep(120L)
+            if (code == 403) {
+                if (attempt >= 2) break
+                Thread.sleep(60L)
+            } else if (attempt < MAX_TRIES) {
+                Thread.sleep(120L)
+            }
         }
         android.util.Log.w(
             "YtmVideo",
             "stream HTTP $lastCode bytes=$start-$end final=$lastHost body=$lastReason"
         )
-        throw IOException("Server returned HTTP $lastCode")
+        throw HttpDataSource.InvalidResponseCodeException(
+            lastCode,
+            lastMessage.ifBlank { null },
+            null,
+            lastHeaders,
+            dataSpec,
+            ByteArray(0)
+        )
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {

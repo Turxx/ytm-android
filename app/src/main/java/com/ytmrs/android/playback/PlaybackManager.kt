@@ -2,6 +2,7 @@ package com.ytmrs.android.playback
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
@@ -20,7 +21,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -84,6 +87,10 @@ data class PlaybackState(
     val source: String = "Your queue",
     /** Real audio format from the current stream, for the output sheet. */
     val audioInfo: String = "",
+    /** Short codec and bitrate badge shown on Now Playing. */
+    val audioBadge: String = "",
+    /** Connected headphones or headset, if any. */
+    val headphones: HeadphoneInfo = HeadphoneInfo(),
     /** Skip counters for the next/previous animation. */
     val skipSignal: SkipSignal = SkipSignal()
 ) {
@@ -96,12 +103,19 @@ data class PlaybackState(
  */
 @OptIn(UnstableApi::class)
 private const val MAX_RETRIES = 2
+private const val DIRECT_COOLDOWN_MS = 10 * 60_000L
 
 class PlaybackManager private constructor(app: Context) {
     private val context = app.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private val trackSelector = DefaultTrackSelector(context)
+
     val player: ExoPlayer = ExoPlayer.Builder(context)
+        .setRenderersFactory(
+            DefaultRenderersFactory(context).setEnableAudioFloatOutput(true)
+        )
+        .setTrackSelector(trackSelector)
         .setWakeMode(C.WAKE_MODE_NETWORK)
         // Start fast and keep a large read-ahead buffer so songs do not stall.
         .setLoadControl(
@@ -167,6 +181,21 @@ class PlaybackManager private constructor(app: Context) {
     private var queueSource = "Your queue"
     /** Human readable audio format of the current stream. */
     private var audioLabel = ""
+    /** Compact codec and bitrate label shown on Now Playing. */
+    private var audioBadgeLabel = ""
+    /** Metadata from the currently playing stream, download or ExoPlayer track. */
+    private var currentStream: StreamInfo? = null
+    private var currentStreamFromCache = false
+    private var currentDownloadMeta: Pair<String, Int>? = null
+    private var currentFormat: Format? = null
+    /** Temporary HLS preference in Auto mode after a direct stream fails with HTTP 403/410. */
+    private var directBlockedUntilMs = 0L
+    private var directBlockedNetwork: String? = null
+    /** Current headphone state and its output change watcher. */
+    private var headphones = HeadphoneInfo()
+    /** True when the headphone optimisation is active (connected and switched on). */
+    private var headphoneBoostApplied = false
+    private var headphoneListener: AutoCloseable? = null
 
     private fun emitPandaSongEnded(queueEnded: Boolean) {
         val now = System.currentTimeMillis()
@@ -180,8 +209,7 @@ class PlaybackManager private constructor(app: Context) {
         override fun getRetryDelayMsFor(
             loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
         ): Long {
-            val code = (loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException)
-                ?.responseCode
+            val code = AudioStreamSupport.httpResponseCode(loadErrorInfo.exception)
             if (code == 403 || code == 404 || code == 410) return C.TIME_UNSET
             if (loadErrorInfo.errorCount >= MAX_RETRIES) return C.TIME_UNSET
             return 250L * loadErrorInfo.errorCount
@@ -232,7 +260,8 @@ class PlaybackManager private constructor(app: Context) {
                     }
                     if (fmt != null) break
                 }
-                audioLabel = if (fmt == null) "" else audioFormatLabel(fmt)
+                currentFormat = fmt
+                refreshAudioLabels()
                 publish()
             }
 
@@ -241,6 +270,63 @@ class PlaybackManager private constructor(app: Context) {
             }
         })
         restoreSaved()
+        headphoneListener = HeadphoneMonitor.listen(context) { info ->
+            onHeadphonesChanged(info)
+        }
+    }
+
+    /**
+     * Watches headphone connection changes. With headphone boost on, the
+     * player forces the highest bitrate track and, in Auto quality, moves an
+     * HLS stream back to the best direct stream unless the network blocked it.
+     */
+    private fun onHeadphonesChanged(info: HeadphoneInfo) {
+        val quality = AudioPrefs.get(context)
+        val active = info.connected && AudioPrefs.headphoneBoost(context)
+        val wasActive = headphoneBoostApplied
+        val wasConnected = headphones.connected
+        headphones = info
+        headphoneBoostApplied = active
+        state = state.copy(headphones = info)
+        applyHeadphoneParameters(active)
+        if (active && !wasActive) {
+            val mode = if (quality == AudioQuality.DATA_SAVER) "low bitrate (Data saver)" else "highest bitrate"
+            if (wasConnected) {
+                android.util.Log.d("YtmAudio", "headphone optimisation on ($mode)")
+            } else {
+                android.util.Log.d("YtmAudio", "headphones connected: ${info.label()} ($mode)")
+            }
+            val wantsDirect = (quality == AudioQuality.AUTO && !preferHlsInAuto()) ||
+                quality == AudioQuality.HIGHEST
+            val canReload = wantsDirect && currentHls && playQueue.getOrNull(index) != null
+            if (canReload) reapplyAudioQuality()
+        } else if (!active && wasActive) {
+            if (info.connected) {
+                android.util.Log.d("YtmAudio", "headphone optimisation off")
+            } else {
+                android.util.Log.d("YtmAudio", "headphones disconnected: back to normal output")
+            }
+        }
+        publish()
+    }
+
+    /** Re-reads the headphone preference after the user changes it in Settings. */
+    fun refreshHeadphoneAudio() {
+        onHeadphonesChanged(HeadphoneMonitor.current(context))
+    }
+
+    /** Force the highest bitrate track while headphones play (lowest in Data saver). */
+    private fun applyHeadphoneParameters(active: Boolean) {
+        val quality = AudioPrefs.get(context)
+        val forceHigh = active && quality != AudioQuality.DATA_SAVER
+        val forceLow = quality == AudioQuality.DATA_SAVER
+        runCatching {
+            trackSelector.setParameters(
+                trackSelector.buildUponParameters()
+                    .setForceHighestSupportedBitrate(forceHigh)
+                    .setForceLowestBitrate(forceLow)
+            )
+        }
     }
 
     /** Reload the last queue and playhead after a process restart. */
@@ -606,7 +692,12 @@ class PlaybackManager private constructor(app: Context) {
         resolveJob?.cancel()
         hlsTried = false
         videoHlsTried = false
+        currentFormat = null
+        currentStream = null
+        currentStreamFromCache = false
+        currentDownloadMeta = null
         audioLabel = ""
+        audioBadgeLabel = ""
         player.stop()
         state = state.copy(
             queue = playQueue,
@@ -623,7 +714,9 @@ class PlaybackManager private constructor(app: Context) {
             videoHeight = 0,
             videoWidth = 0,
             videoMaxHeight = 0,
-            bufferedMs = 0
+            bufferedMs = 0,
+            audioInfo = "",
+            audioBadge = ""
         )
         videoHeight = 0
         videoWidth = 0
@@ -669,7 +762,15 @@ class PlaybackManager private constructor(app: Context) {
                     playVideo(track, video)
                     return@launch
                 }
-                val stream = cachedStream(track.id) ?: resolvePlayableStream(track.id)
+                val quality = AudioPrefs.get(context)
+                val cached = cachedStream(track.id, quality)
+                val stream = if (cached != null) {
+                    currentStreamFromCache = true
+                    cached
+                } else {
+                    currentStreamFromCache = false
+                    resolvePlayableStream(track.id, quality)
+                }
                 if (gen != generation) return@launch
                 playStream(track, stream)
             } catch (e: Exception) {
@@ -687,6 +788,8 @@ class PlaybackManager private constructor(app: Context) {
     /** Play a downloaded song from app storage (works offline). */
     private fun playDownloaded(track: Track) {
         currentHls = false
+        currentStream = null
+        currentFormat = null
         val entry = DownloadManager.find(context, track.id)
         val uri = DownloadManager.uriFor(context, track.id)
         if (entry == null || uri == null) {
@@ -698,6 +801,8 @@ class PlaybackManager private constructor(app: Context) {
             )
             return
         }
+        currentDownloadMeta = entry.codec to entry.bitrate
+        refreshAudioLabels()
         val durationMs = (track.duration?.toLong() ?: 0L) * 1000
         val item = MediaItem.Builder()
             .setUri(uri)
@@ -780,11 +885,36 @@ class PlaybackManager private constructor(app: Context) {
         resolveAndPlay()
     }
 
-    private data class CachedStream(val info: StreamInfo, val at: Long)
+    /** Reload the current remote song with the chosen audio quality, keeping the playhead. */
+    fun reapplyAudioQuality() {
+        streamCache.clear()
+        directBlockedUntilMs = 0L
+        directBlockedNetwork = null
+        applyHeadphoneParameters(headphones.connected && AudioPrefs.headphoneBoost(context))
+        val track = playQueue.getOrNull(index) ?: return
+        if (videoMode) return
+        if (LocalLibrary.isLocal(track.id) || JellyfinStore.isJellyfin(track.id) || DownloadManager.isDownloaded(context, track.id)) {
+            prefetchNext()
+            return
+        }
+        if (player.mediaItemCount > 0) {
+            resumeMs = player.currentPosition.coerceAtLeast(0L)
+            resumeTrackId = track.id
+            if (!player.playWhenReady) remotePause = true
+        } else if (state.positionMs > 0) {
+            resumeMs = state.positionMs
+            resumeTrackId = track.id
+        }
+        resolveAndPlay()
+    }
+
+    private data class CachedStream(val info: StreamInfo, val quality: AudioQuality, val at: Long)
     private data class CachedVideoHls(val info: VideoHls, val at: Long)
 
-    private fun cachedStream(id: String): StreamInfo? {
+    private fun cachedStream(id: String, quality: AudioQuality): StreamInfo? {
         val e = streamCache.remove(id) ?: return null
+        if (e.quality != quality) return null
+        if (quality == AudioQuality.AUTO && preferHlsInAuto() && !e.info.hls) return null
         return if (System.currentTimeMillis() - e.at < 10 * 60_000L) e.info else null
     }
 
@@ -811,27 +941,77 @@ class PlaybackManager private constructor(app: Context) {
                 }
             }
         } else {
-            if (streamCache[next.id] != null) return
+            val quality = AudioPrefs.get(context)
+            val existing = streamCache[next.id]
+            if (existing != null && existing.quality == quality) return
             prefetchJob = scope.launch {
                 runCatching {
-                    val s = resolvePlayableStream(next.id)
-                    if (!videoMode) streamCache[next.id] = CachedStream(s, System.currentTimeMillis())
+                    val s = resolvePlayableStream(next.id, quality)
+                    if (!videoMode) {
+                        streamCache[next.id] = CachedStream(s, quality, System.currentTimeMillis())
+                    }
                 }
             }
         }
     }
 
+    private fun currentNetworkToken(): String? {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return null
+        return cm.activeNetwork?.toString()
+    }
+
+    private fun preferHlsInAuto(): Boolean {
+        if (directBlockedUntilMs <= System.currentTimeMillis()) return false
+        val net = currentNetworkToken()
+        if (net != directBlockedNetwork) {
+            directBlockedUntilMs = 0L
+            directBlockedNetwork = null
+            return false
+        }
+        return true
+    }
+
     /**
-     * Resolve audio for [id]. HLS is used first: its small segments play
-     * smoothly on every network, while googlevideo file URLs are often cut
-     * off at 1 MiB (HTTP 403) and make songs stall in the middle. The file
-     * stream is the fallback for songs that have no HLS audio.
+     * Resolve audio for [id] according to the user's [quality] setting.
+     * Auto and Highest try the best direct stream first (Opus 251 or Premium
+     * 256 kbps) and fall back to HLS audio on failure; Auto temporarily prefers
+     * HLS if the active network blocks direct streams with HTTP 403/410.
      */
-    private suspend fun resolvePlayableStream(id: String): StreamInfo {
-        return try {
-            CoreClient.io { streamHls(id) }
-        } catch (_: Exception) {
-            CoreClient.io { stream(id) }
+    private suspend fun resolvePlayableStream(id: String, quality: AudioQuality): StreamInfo {
+        return when (quality) {
+            AudioQuality.HIGH -> try {
+                CoreClient.io { streamHls(id) }
+            } catch (_: Exception) {
+                CoreClient.io { stream(id) }
+            }
+            AudioQuality.DATA_SAVER -> try {
+                AudioStreamSupport.resolveDataSaverHls(id)
+            } catch (_: Exception) {
+                try {
+                    CoreClient.io { streamHls(id) }
+                } catch (_: Exception) {
+                    CoreClient.io { stream(id) }
+                }
+            }
+            AudioQuality.AUTO -> if (preferHlsInAuto()) {
+                try {
+                    CoreClient.io { streamHls(id) }
+                } catch (_: Exception) {
+                    CoreClient.io { stream(id) }
+                }
+            } else {
+                try {
+                    CoreClient.io { stream(id) }
+                } catch (_: Exception) {
+                    CoreClient.io { streamHls(id) }
+                }
+            }
+            AudioQuality.HIGHEST -> try {
+                CoreClient.io { stream(id) }
+            } catch (_: Exception) {
+                CoreClient.io { streamHls(id) }
+            }
         }
     }
 
@@ -1096,6 +1276,10 @@ class PlaybackManager private constructor(app: Context) {
 
     private fun playStream(track: Track, stream: StreamInfo) {
         currentHls = stream.hls
+        currentStream = stream
+        currentDownloadMeta = null
+        currentFormat = null
+        refreshAudioLabels()
         val artwork = track.thumbs
             .maxByOrNull { it.width.toLong() * it.height.toLong() }
             ?.url
@@ -1276,12 +1460,21 @@ class PlaybackManager private constructor(app: Context) {
             // Try the other stream type once and keep the playhead so the song
             // does not start again.
             hlsTried = true
+            val code = AudioStreamSupport.httpResponseCode(error)
+            if (!currentHls && (code == 403 || code == 410) &&
+                !currentStreamFromCache && AudioPrefs.get(context) == AudioQuality.AUTO
+            ) {
+                directBlockedUntilMs = System.currentTimeMillis() + DIRECT_COOLDOWN_MS
+                directBlockedNetwork = currentNetworkToken()
+                streamCache.clear()
+            }
             resumeMs = maxOf(player.currentPosition, state.positionMs).coerceAtLeast(0L)
             resumeTrackId = track.id
             val tryHls = !currentHls
             android.util.Log.d(
                 "YtmVideo",
-                if (tryHls) "audio HLS fallback at ${resumeMs}ms" else "audio file fallback at ${resumeMs}ms"
+                if (tryHls) "audio HLS fallback at ${resumeMs}ms (code=$code)"
+                else "audio file fallback at ${resumeMs}ms (code=$code)"
             )
             val gen = ++generation
             resolveJob?.cancel()
@@ -1291,6 +1484,7 @@ class PlaybackManager private constructor(app: Context) {
                     val stream = if (tryHls) CoreClient.io { streamHls(track.id) }
                     else CoreClient.io { stream(track.id) }
                     if (gen != generation) return@launch
+                    currentStreamFromCache = false
                     playStream(track, stream)
                 } catch (e: Exception) {
                     if (gen == generation) {
@@ -1355,36 +1549,23 @@ class PlaybackManager private constructor(app: Context) {
             videoWidth = videoWidth,
             videoMaxHeight = videoMaxHeight,
             source = queueSource,
-            audioInfo = audioLabel
+            audioInfo = audioLabel,
+            audioBadge = audioBadgeLabel
         )
         persist()
     }
 
-    /** Short real description of the audio stream, for the output sheet. */
-    private fun audioFormatLabel(f: Format): String {
-        val codec = when (f.sampleMimeType?.lowercase()) {
-            "audio/opus" -> "Opus"
-            "audio/mp4a-latm" -> "AAC"
-            "audio/mpeg" -> "MP3"
-            "audio/flac" -> "FLAC"
-            "audio/vorbis" -> "Vorbis"
-            "audio/alac" -> "ALAC"
-            "audio/pcm" -> "PCM"
-            "audio/eac3" -> "E-AC3"
-            "audio/ac3" -> "AC3"
-            else -> f.sampleMimeType?.substringAfter('/')?.uppercase()
-        }
-        val parts = mutableListOf<String>()
-        if (!codec.isNullOrBlank()) parts.add(codec)
-        if (f.sampleRate > 0) {
-            parts.add(
-                if (f.sampleRate % 1000 == 0) "${f.sampleRate / 1000} kHz"
-                else "%.1f kHz".format(f.sampleRate / 1000f)
-            )
-        }
-        if (f.bitrate > 0) parts.add("${f.bitrate / 1000} kbps")
-        parts.add("16-bit PCM")
-        return parts.joinToString(" · ")
+    /** Updates [audioLabel] and [audioBadgeLabel] from the best known format metadata. */
+    private fun refreshAudioLabels() {
+        val details = AudioStreamSupport.describeAudio(
+            format = currentFormat,
+            stream = currentStream,
+            downloadedCodec = currentDownloadMeta?.first,
+            downloadedBitrateBps = currentDownloadMeta?.second,
+            hls = currentHls
+        )
+        audioLabel = details.pipelineInfo()
+        audioBadgeLabel = details.badge()
     }
 
     private fun recordPlay(track: Track) {

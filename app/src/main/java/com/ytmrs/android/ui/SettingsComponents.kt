@@ -66,7 +66,7 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 /** One option in a [ValueRow] sheet. */
-data class SettingsOption(val value: String, val label: String)
+data class SettingsOption(val value: String, val label: String, val subtitle: String? = null)
 
 /** Flat group with a sentence-case heading. No cards. */
 @Composable
@@ -550,12 +550,22 @@ private fun OptionRow(option: SettingsOption, selected: Boolean, onClick: () -> 
             )
         )
         Spacer(Modifier.width(8.dp))
-        Text(
-            text = option.label,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 15.sp,
-            lineHeight = 20.sp
-        )
+        Column(Modifier.weight(1f).padding(vertical = if (option.subtitle.isNullOrBlank()) 0.dp else 6.dp)) {
+            Text(
+                text = option.label,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 15.sp,
+                lineHeight = 20.sp
+            )
+            if (!option.subtitle.isNullOrBlank()) {
+                Text(
+                    text = option.subtitle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+            }
+        }
     }
 }
 
