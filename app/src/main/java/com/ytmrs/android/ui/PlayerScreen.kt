@@ -849,7 +849,7 @@ private fun TrackActions(
                 Icon(
                     imageVector = if (liked) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
                     contentDescription = if (liked) "Remove like" else "Like",
-                    tint = Color.White,
+                    tint = if (liked) MaterialTheme.colorScheme.primary else Color.White,
                     modifier = Modifier.size(26.dp)
                 )
             }
