@@ -21,7 +21,9 @@ data class RegionQuery(
 data class Region(
     val id: String,
     val label: String,
-    val queries: List<RegionQuery>
+    val queries: List<RegionQuery>,
+    val trendingTitle: String = "Trending in $label",
+    val trendingQuery: String = "$label trending songs"
 )
 
 object HomeRegions {
@@ -37,7 +39,9 @@ object HomeRegions {
                 RegionQuery("New Tamil releases", "Tamil new albums", albums = true),
                 RegionQuery("Tamil hits", "Tamil hit songs"),
                 RegionQuery("Tamil melodies", "Tamil melody songs")
-            )
+            ),
+            trendingTitle = "Trending in Tamil Nadu",
+            trendingQuery = "Tamil trending songs"
         ),
         Region(
             id = "kerala",
@@ -47,7 +51,9 @@ object HomeRegions {
                 RegionQuery("New Malayalam releases", "Malayalam new albums", albums = true),
                 RegionQuery("Malayalam hits", "Malayalam hit songs"),
                 RegionQuery("Malayalam melodies", "Malayalam melody songs")
-            )
+            ),
+            trendingTitle = "Trending in Kerala",
+            trendingQuery = "Malayalam trending songs"
         ),
         Region(
             id = "telangana",
@@ -57,7 +63,9 @@ object HomeRegions {
                 RegionQuery("New Telugu releases", "Telugu new albums", albums = true),
                 RegionQuery("Telugu hits", "Telugu hit songs"),
                 RegionQuery("Telugu mass songs", "Telugu mass songs")
-            )
+            ),
+            trendingTitle = "Trending in Telangana",
+            trendingQuery = "Telugu trending songs"
         ),
         Region(
             id = "andhra",
@@ -67,7 +75,9 @@ object HomeRegions {
                 RegionQuery("New Telugu releases", "Telugu new albums", albums = true),
                 RegionQuery("Telugu hits", "Telugu hit songs"),
                 RegionQuery("Telugu melodies", "Telugu melody songs")
-            )
+            ),
+            trendingTitle = "Trending in Andhra Pradesh",
+            trendingQuery = "Telugu trending songs"
         ),
         Region(
             id = "karnataka",
@@ -77,7 +87,9 @@ object HomeRegions {
                 RegionQuery("New Kannada releases", "Kannada new albums", albums = true),
                 RegionQuery("Kannada hits", "Kannada hit songs"),
                 RegionQuery("Kannada melodies", "Kannada melody songs")
-            )
+            ),
+            trendingTitle = "Trending in Karnataka",
+            trendingQuery = "Kannada trending songs"
         ),
         Region(
             id = "allindia",
@@ -87,7 +99,9 @@ object HomeRegions {
                 RegionQuery("New Hindi releases", "Hindi new albums", albums = true),
                 RegionQuery("Hindi hits", "Hindi hit songs"),
                 RegionQuery("Punjabi hits", "Punjabi hit songs")
-            )
+            ),
+            trendingTitle = "Trending across India",
+            trendingQuery = "Hindi Punjabi trending songs"
         ),
         Region(
             id = "global",
@@ -97,7 +111,9 @@ object HomeRegions {
                 RegionQuery("New releases", "New music albums", albums = true),
                 RegionQuery("Pop hits", "Pop hit songs"),
                 RegionQuery("English hits", "English hit songs")
-            )
+            ),
+            trendingTitle = "Global top hits",
+            trendingQuery = "Global top songs"
         )
     )
 

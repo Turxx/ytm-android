@@ -16,10 +16,12 @@ import androidx.lifecycle.viewModelScope
 import com.ytmrs.android.AccountStore
 import com.ytmrs.android.CoreClient
 import com.ytmrs.android.HomeRegions
+import com.ytmrs.android.HomeSuggestions
 import com.ytmrs.android.LibraryCache
 import com.ytmrs.android.NetworkStatus
 import com.ytmrs.android.RecentStore
 import com.ytmrs.android.Region
+import com.ytmrs.android.Trending
 import com.ytmrs.core.Account
 import com.ytmrs.core.Card
 import com.ytmrs.core.Chip
@@ -59,18 +61,44 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var regionalLoading by mutableStateOf(false)
         private set
+    var trendingShelves by mutableStateOf<List<Shelf>>(emptyList())
+        private set
+    var trendingLoading by mutableStateOf(false)
+        private set
+    var suggestedShelf by mutableStateOf<Shelf?>(null)
+        private set
+    var suggestedLoading by mutableStateOf(false)
+        private set
     var recents by mutableStateOf(RecentStore.load(context))
         private set
 
     private var selectedChip: String? = null
     private var job: Job? = null
     private var regionJob: Job? = null
+    private var trendingJob: Job? = null
+    private var suggestedJob: Job? = null
     /** Whether the current feed was loaded signed in. */
     private var loadedSignedIn: Boolean? = null
 
     init {
         load()
         loadRegion(region)
+        loadTrending(region, force = false, clear = true)
+        loadSuggested()
+    }
+
+    private fun loadSuggested() {
+        suggestedJob?.cancel()
+        suggestedLoading = true
+        suggestedJob = viewModelScope.launch {
+            val shelf = try {
+                HomeSuggestions.load(context)
+            } catch (_: Exception) {
+                null
+            }
+            if (shelf != null) suggestedShelf = shelf
+            suggestedLoading = false
+        }
     }
 
     fun refreshRecents() {
@@ -82,6 +110,39 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         region = next
         HomeRegions.select(context, next)
         loadRegion(next)
+        loadTrending(next, force = false, clear = true)
+    }
+
+    private fun loadTrending(target: Region, force: Boolean, clear: Boolean) {
+        trendingJob?.cancel()
+        trendingLoading = true
+        val titles = listOf("Trending worldwide", "Trending in India", target.trendingTitle)
+        val partial = arrayOfNulls<Shelf>(titles.size)
+        if (!clear) {
+            for (i in titles.indices) {
+                partial[i] = trendingShelves.firstOrNull { it.title == titles[i] }
+            }
+        }
+        if (clear) trendingShelves = emptyList()
+        trendingJob = viewModelScope.launch {
+            try {
+                Trending.load(context, target, force) { index, shelf ->
+                    if (region.id == target.id && index in partial.indices) {
+                        partial[index] = shelf
+                        trendingShelves = partial.filterNotNull()
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep the shelves already shown.
+            }
+            if (region.id == target.id) {
+                val done = partial.filterNotNull()
+                if (done.isNotEmpty() || trendingShelves.isEmpty()) {
+                    trendingShelves = done
+                }
+                trendingLoading = false
+            }
+        }
     }
 
     private fun loadRegion(target: Region) {
@@ -122,6 +183,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         refreshRecents()
         refreshing = true
         loadRegion(region)
+        loadTrending(region, force = true, clear = false)
+        loadSuggested()
         load(selectedChip)
     }
 

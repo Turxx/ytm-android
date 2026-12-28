@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -93,15 +94,17 @@ fun CompanionBar(
     var listening by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var suggestionRound by remember { mutableStateOf(0) }
 
-    // New song: ask autoplay for three fitting songs.
-    LaunchedEffect(track.id) {
+    // New song or refresh: ask autoplay for three fitting songs that were not
+    // shown before.
+    LaunchedEffect(track.id, suggestionRound) {
         suggestions = emptyList()
         loadingSuggestions = true
         listening = false
         message = ""
         val found = runCatching {
-            Autoplay.recommend(context.applicationContext, track, playback.state.queue).take(3)
+            Autoplay.suggest(context.applicationContext, track, playback.state.queue, 3)
         }.getOrDefault(emptyList())
         suggestions = found
         loadingSuggestions = false
@@ -336,6 +339,19 @@ fun CompanionBar(
                             )
                         }
                         Spacer(Modifier.width(6.dp))
+                        if (!loadingSuggestions) {
+                            IconButton(
+                                onClick = { suggestionRound++ },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "New suggestions",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = onClose,
                             modifier = Modifier.size(28.dp)
