@@ -362,6 +362,7 @@ private fun PlaybackSettingsPage(onBack: () -> Unit) {
     var autoplayWindow by remember { mutableIntStateOf(AutoplayPrefs.window(context)) }
     var audioQuality by remember { mutableStateOf(AudioPrefs.get(context)) }
     var headphoneBoost by remember { mutableStateOf(AudioPrefs.headphoneBoost(context)) }
+    var preloadOffline by remember { mutableStateOf(AudioPrefs.preloadEnabled(context)) }
 
     SettingsPage(title = "Playback", onBack = onBack) {
         SettingsGroup("Audio quality") {
@@ -382,6 +383,26 @@ private fun PlaybackSettingsPage(onBack: () -> Unit) {
                 }
             )
             SettingsHelper("Auto and Highest try the best direct stream first (Opus, or 256 kbps with YouTube Premium) and fall back to HLS if a network cuts it off.")
+        }
+        SettingsGroup("Preloading and offline") {
+            SwitchRow(
+                title = "Preload and cache songs",
+                subtitle = "Saves the current song and the next two songs to the phone. They play without internet for a while and start faster.",
+                checked = preloadOffline,
+                onChange = { on ->
+                    preloadOffline = on
+                    AudioPrefs.setPreloadEnabled(context, on)
+                    playback.onPreloadChanged()
+                }
+            )
+            ActionRow(
+                title = "Clear cached songs",
+                onClick = {
+                    com.ytmrs.android.playback.SongCache.clear(context)
+                    android.widget.Toast.makeText(context, "Cached songs cleared", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            )
+            SettingsHelper("Up to ${com.ytmrs.android.storage.AppStorage.formatBytes(com.ytmrs.android.playback.SongCache.LIMIT_BYTES)} of songs are kept. The oldest songs are removed first.")
         }
         SettingsGroup("Headphones") {
             SwitchRow(
@@ -818,6 +839,7 @@ private fun AppearanceSettingsPage(onBack: () -> Unit) {
     var dynamicOn by remember { mutableStateOf(DynamicBackgroundPrefs.enabled(context)) }
     val showPanda by com.ytmrs.android.PandaPrefs.showFlow(context).collectAsState(initial = true)
     val companion by com.ytmrs.android.PandaPrefs.companionFlow(context).collectAsState(initial = "panda")
+    val catColor by com.ytmrs.android.PandaPrefs.catColorFlow(context).collectAsState(initial = "orange")
     SettingsPage(title = "Appearance", onBack = onBack) {
         SettingsGroup("Background") {
             SwitchRow(
@@ -849,6 +871,21 @@ private fun AppearanceSettingsPage(onBack: () -> Unit) {
                     scope.launch { com.ytmrs.android.PandaPrefs.setCompanion(context, value) }
                 }
             )
+            if (companion == "cat") {
+                ValueRow(
+                    title = "Cat colour",
+                    subtitle = "Pick the orange cat or the black cat.",
+                    value = if (catColor == "black") "Black" else "Orange",
+                    options = listOf(
+                        SettingsOption("orange", "Orange cat"),
+                        SettingsOption("black", "Black cat")
+                    ),
+                    selectedValue = catColor,
+                    onSelect = { value ->
+                        scope.launch { com.ytmrs.android.PandaPrefs.setCatColor(context, value) }
+                    }
+                )
+            }
             SwitchRow(
                 title = "Show companion",
                 subtitle = "Turn the companion off to hide it fully.",

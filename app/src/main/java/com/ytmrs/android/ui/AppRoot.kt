@@ -248,6 +248,9 @@ fun AppRoot() {
     val companion by androidx.compose.runtime.produceState<String?>(null) {
         com.ytmrs.android.PandaPrefs.companionFlow(context).collect { value = it }
     }
+    val catColor by androidx.compose.runtime.produceState<String>("orange") {
+        com.ytmrs.android.PandaPrefs.catColorFlow(context).collect { value = it }
+    }
     val updateDownloadState by com.ytmrs.android.UpdateChecker.downloadState.collectAsState()
     // Auto-install as soon as the download finishes, even when the dialog is hidden.
     LaunchedEffect(updateDownloadState) {
@@ -545,12 +548,7 @@ fun AppRoot() {
         if (showPanda == true && companion != null && !VideoFullscreenState.active) {
             val onTab = current == Screen.Home || current == Screen.Search ||
                 current == Screen.Library || current == Screen.Settings
-            val searchDock = current == Screen.Search
-            val bottomReserved = if (searchDock) {
-                // Dock the cat on the mini player: only the nav bar sits under it.
-                if (isGlassRoot) navBarHeightDp + 10.dp
-                else (navBarHeightDp - navBottomInset).coerceAtLeast(0.dp) + 4.dp
-            } else if (isGlassRoot) {
+            val bottomReserved = if (isGlassRoot) {
                 (if (playbackState.current != null) 64.dp else 0.dp) +
                     (if (onTab) 62.dp else 0.dp) + 12.dp
             } else {
@@ -564,10 +562,9 @@ fun AppRoot() {
                 companion = companion.orEmpty().ifBlank { "panda" },
                 sheetOpen = miniSheets.queueOpen,
                 edgeOnly = detailPage,
-                hidden = (detailPage && !DetailHeroVisibility.visible) ||
-                    (searchDock && playbackState.current == null),
+                hidden = detailPage && !DetailHeroVisibility.visible,
                 edgeBandBottom = if (current is Screen.Collection) 200.dp else 110.dp,
-                searchDock = searchDock
+                catBlack = catColor == "black"
             )
         }
         val pendingUpdate = updateInfo

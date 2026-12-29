@@ -14,6 +14,8 @@ private val Context.pandaDataStore by preferencesDataStore(name = "panda_setting
 object PandaPrefs {
     private val SHOW = booleanPreferencesKey("show_panda")
     private val COMPANION = stringPreferencesKey("companion")
+    private val CAT_COLOR = stringPreferencesKey("cat_color")
+    private val POS = stringPreferencesKey("companion_pos")
 
     fun showFlow(context: Context): Flow<Boolean> =
         context.applicationContext.pandaDataStore.data.map { it[SHOW] ?: true }
@@ -28,5 +30,23 @@ object PandaPrefs {
 
     suspend fun setCompanion(context: Context, value: String) {
         context.applicationContext.pandaDataStore.edit { it[COMPANION] = value }
+    }
+
+    /** "orange" or "black" for the cat companion. */
+    fun catColorFlow(context: Context): Flow<String> =
+        context.applicationContext.pandaDataStore.data.map { it[CAT_COLOR] ?: "orange" }
+
+    suspend fun setCatColor(context: Context, value: String) {
+        context.applicationContext.pandaDataStore.edit { it[CAT_COLOR] = value }
+    }
+
+    /** Saved placed position as "xFraction,yFraction" of the screen, or empty. */
+    fun posFlow(context: Context): Flow<String> =
+        context.applicationContext.pandaDataStore.data.map { it[POS] ?: "" }
+
+    suspend fun setPos(context: Context, xFraction: Float, yFraction: Float) {
+        context.applicationContext.pandaDataStore.edit {
+            it[POS] = "${xFraction.coerceIn(0f, 1f)},${yFraction.coerceIn(0f, 1f)}"
+        }
     }
 }

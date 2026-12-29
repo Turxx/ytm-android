@@ -15,6 +15,7 @@ object AudioPrefs {
     private const val PREFS = "ytm_audio"
     private const val KEY = "quality"
     private const val HEADPHONE_BOOST = "headphone_boost"
+    private const val PRELOAD = "preload_offline"
 
     fun get(context: Context): AudioQuality {
         val name = prefs(context).getString(KEY, AudioQuality.AUTO.name) ?: AudioQuality.AUTO.name
@@ -31,6 +32,14 @@ object AudioPrefs {
 
     fun setHeadphoneBoost(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(HEADPHONE_BOOST, on).apply()
+    }
+
+    /** Cache songs on the phone and preload the next songs for offline play. */
+    fun preloadEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(PRELOAD, true)
+
+    fun setPreloadEnabled(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(PRELOAD, on).apply()
     }
 
     private fun prefs(context: Context) =

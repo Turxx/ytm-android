@@ -104,6 +104,7 @@ data class PlaybackState(
 @OptIn(UnstableApi::class)
 private const val MAX_RETRIES = 2
 private const val DIRECT_COOLDOWN_MS = 10 * 60_000L
+private const val PRELOAD_COUNT = 2
 
 class PlaybackManager private constructor(app: Context) {
     private val context = app.applicationContext
@@ -224,6 +225,7 @@ class PlaybackManager private constructor(app: Context) {
     }
 
     init {
+        SongCache.init(context)
         autoplay = AutoplayPrefs.enabled(context)
         state = state.copy(autoplay = autoplay)
         LyricsCoordinator.attach(context, this)
@@ -296,8 +298,8 @@ class PlaybackManager private constructor(app: Context) {
             } else {
                 android.util.Log.d("YtmAudio", "headphones connected: ${info.label()} ($mode)")
             }
-            val wantsDirect = (quality == AudioQuality.AUTO && !preferHlsInAuto()) ||
-                quality == AudioQuality.HIGHEST
+            val wantsDirect = (quality == AudioQuality.AUTO || quality == AudioQuality.HIGHEST) &&
+                !preferHlsInAuto()
             val canReload = wantsDirect && currentHls && playQueue.getOrNull(index) != null
             if (canReload) reapplyAudioQuality()
         } else if (!active && wasActive) {
@@ -763,6 +765,14 @@ class PlaybackManager private constructor(app: Context) {
                     return@launch
                 }
                 val quality = AudioPrefs.get(context)
+                // Play a saved copy from the phone when there is one. Offline,
+                // any saved quality is used so the song still plays.
+                val saved = SongCache.playableFile(context, track.id, quality, allowOther = !isOnline())
+                if (saved != null) {
+                    if (gen != generation) return@launch
+                    playCached(track, saved)
+                    return@launch
+                }
                 val cached = cachedStream(track.id, quality)
                 val stream = if (cached != null) {
                     currentStreamFromCache = true
@@ -775,6 +785,11 @@ class PlaybackManager private constructor(app: Context) {
                 playStream(track, stream)
             } catch (e: Exception) {
                 if (gen != generation) return@launch
+                val saved = SongCache.playableFile(context, track.id, AudioPrefs.get(context), allowOther = true)
+                if (saved != null) {
+                    playCached(track, saved)
+                    return@launch
+                }
                 state = state.copy(
                     loading = false,
                     playing = false,
@@ -783,6 +798,79 @@ class PlaybackManager private constructor(app: Context) {
                 )
             }
         }
+    }
+
+    /** Play a cached song from app storage (works offline). */
+    private fun playCached(track: Track, file: File) {
+        val entry = SongCache.find(context, track.id)
+        currentHls = false
+        currentStream = null
+        currentFormat = null
+        currentDownloadMeta = (entry?.codec ?: "AAC") to (entry?.bitrate ?: 0)
+        refreshAudioLabels()
+        val durationMs = (track.duration?.toLong() ?: 0L) * 1000
+        val artwork = track.thumbs
+            .maxByOrNull { it.width.toLong() * it.height.toLong() }
+            ?.url
+        val item = MediaItem.Builder()
+            .setUri(Uri.fromFile(file))
+            .setMediaId(track.id)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artists.joinToString(", ") { it.name })
+                    .setArtworkUri(artwork?.let(Uri::parse))
+                    .build()
+            )
+            .build()
+        videoMode = false
+        videoHeight = 0
+        videoWidth = 0
+        videoMaxHeight = 0
+        state = state.copy(
+            loading = false,
+            buffering = true,
+            playing = false,
+            durationMs = durationMs,
+            error = null,
+            videoMode = false,
+            videoHeight = 0,
+            videoWidth = 0,
+            videoMaxHeight = 0
+        )
+        android.util.Log.d("YtmCache", "play cached id=${track.id} file=${file.name}")
+        player.setMediaItem(item)
+        player.prepare()
+        val pendingSeek = remoteSeekMs
+        remoteSeekMs = null
+        val resumeAt = if (resumeTrackId == track.id) resumeMs else 0L
+        resumeMs = 0L
+        resumeTrackId = null
+        if (pendingSeek != null && pendingSeek > 0) player.seekTo(pendingSeek)
+        else if (resumeAt > 0) player.seekTo(resumeAt)
+        val pause = remotePause
+        remotePause = null
+        if (pause == true) {
+            player.playWhenReady = false
+            player.pause()
+        } else {
+            player.play()
+        }
+        publish()
+        maybeAutoplay(track)
+        prefetchNext()
+    }
+
+    private fun isOnline(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return true
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    /** Preload again when the user turns the preload setting on. */
+    fun onPreloadChanged() {
+        if (AudioPrefs.preloadEnabled(context)) prefetchNext()
     }
 
     /** Play a downloaded song from app storage (works offline). */
@@ -914,7 +1002,9 @@ class PlaybackManager private constructor(app: Context) {
     private fun cachedStream(id: String, quality: AudioQuality): StreamInfo? {
         val e = streamCache.remove(id) ?: return null
         if (e.quality != quality) return null
-        if (quality == AudioQuality.AUTO && preferHlsInAuto() && !e.info.hls) return null
+        if ((quality == AudioQuality.AUTO || quality == AudioQuality.HIGHEST) &&
+            preferHlsInAuto() && !e.info.hls
+        ) return null
         return if (System.currentTimeMillis() - e.at < 10 * 60_000L) e.info else null
     }
 
@@ -929,10 +1019,11 @@ class PlaybackManager private constructor(app: Context) {
             index + 1 < playQueue.size -> playQueue[index + 1]
             repeat == RepeatMode.ALL && playQueue.isNotEmpty() -> playQueue[0]
             else -> null
-        } ?: return
-        if (LocalLibrary.isLocal(next.id) || JellyfinStore.isJellyfin(next.id) || DownloadManager.isDownloaded(context, next.id)) return
-        prefetchJob?.cancel()
+        }
         if (videoMode) {
+            if (next == null) return
+            if (LocalLibrary.isLocal(next.id) || JellyfinStore.isJellyfin(next.id) || DownloadManager.isDownloaded(context, next.id)) return
+            prefetchJob?.cancel()
             if (videoHlsCache[next.id] != null) return
             prefetchJob = scope.launch {
                 runCatching {
@@ -940,20 +1031,54 @@ class PlaybackManager private constructor(app: Context) {
                     if (videoMode) videoHlsCache[next.id] = CachedVideoHls(h, System.currentTimeMillis())
                 }
             }
-        } else {
-            val quality = AudioPrefs.get(context)
-            val existing = streamCache[next.id]
-            if (existing != null && existing.quality == quality) return
-            prefetchJob = scope.launch {
-                runCatching {
-                    val s = resolvePlayableStream(next.id, quality)
-                    if (!videoMode) {
-                        streamCache[next.id] = CachedStream(s, quality, System.currentTimeMillis())
-                    }
+            return
+        }
+        preloadOffline()
+        if (next == null) return
+        if (LocalLibrary.isLocal(next.id) || JellyfinStore.isJellyfin(next.id) || DownloadManager.isDownloaded(context, next.id)) return
+        prefetchJob?.cancel()
+        val quality = AudioPrefs.get(context)
+        val existing = streamCache[next.id]
+        if (existing != null && existing.quality == quality &&
+            (existing.info.hls || !preferHlsInAuto())
+        ) return
+        prefetchJob = scope.launch {
+            runCatching {
+                val s = resolvePlayableStream(next.id, quality)
+                if (!videoMode) {
+                    streamCache[next.id] = CachedStream(s, quality, System.currentTimeMillis())
                 }
             }
         }
     }
+
+    /**
+     * Save the current song and the next two songs to the phone. They then
+     * start from the file and play without internet.
+     */
+    private fun preloadOffline() {
+        if (!AudioPrefs.preloadEnabled(context)) return
+        val quality = AudioPrefs.get(context)
+        val current = playQueue.getOrNull(index)
+        if (current != null && canCache(current)) SongCache.ensure(context, current, quality)
+        var count = 0
+        var i = index + 1
+        while (count < PRELOAD_COUNT) {
+            val track = when {
+                i < playQueue.size -> playQueue[i]
+                repeat == RepeatMode.ALL && playQueue.isNotEmpty() && i < playQueue.size + PRELOAD_COUNT ->
+                    playQueue[i % playQueue.size]
+                else -> break
+            }
+            if (canCache(track)) SongCache.ensure(context, track, quality)
+            count++
+            i++
+        }
+    }
+
+    private fun canCache(track: Track): Boolean =
+        !LocalLibrary.isLocal(track.id) && !JellyfinStore.isJellyfin(track.id) &&
+            !DownloadManager.isDownloaded(context, track.id)
 
     private fun currentNetworkToken(): String? {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -972,11 +1097,20 @@ class PlaybackManager private constructor(app: Context) {
         return true
     }
 
+    /** Remember that this network cuts direct streams off, so songs use HLS next. */
+    private fun markDirectBlocked() {
+        directBlockedUntilMs = System.currentTimeMillis() + DIRECT_COOLDOWN_MS
+        directBlockedNetwork = currentNetworkToken()
+        streamCache.clear()
+    }
+
     /**
      * Resolve audio for [id] according to the user's [quality] setting.
      * Auto and Highest try the best direct stream first (Opus 251 or Premium
-     * 256 kbps) and fall back to HLS audio on failure; Auto temporarily prefers
-     * HLS if the active network blocks direct streams with HTTP 403/410.
+     * 256 kbps), but only after a quick range check proves the file is not cut
+     * off at 1 MiB. When the network cuts it off, HLS audio plays instead so the
+     * song never stalls mid-way. High and Data saver use HLS first for the same
+     * reason.
      */
     private suspend fun resolvePlayableStream(id: String, quality: AudioQuality): StreamInfo {
         return when (quality) {
@@ -994,23 +1128,28 @@ class PlaybackManager private constructor(app: Context) {
                     CoreClient.io { stream(id) }
                 }
             }
-            AudioQuality.AUTO -> if (preferHlsInAuto()) {
+            AudioQuality.AUTO, AudioQuality.HIGHEST -> if (preferHlsInAuto()) {
                 try {
                     CoreClient.io { streamHls(id) }
                 } catch (_: Exception) {
                     CoreClient.io { stream(id) }
                 }
             } else {
-                try {
+                val direct = try {
                     CoreClient.io { stream(id) }
                 } catch (_: Exception) {
-                    CoreClient.io { streamHls(id) }
+                    null
                 }
-            }
-            AudioQuality.HIGHEST -> try {
-                CoreClient.io { stream(id) }
-            } catch (_: Exception) {
-                CoreClient.io { streamHls(id) }
+                if (direct != null && AudioStreamSupport.directStreamIsComplete(direct)) {
+                    direct
+                } else {
+                    if (direct != null) markDirectBlocked()
+                    try {
+                        CoreClient.io { streamHls(id) }
+                    } catch (e: Exception) {
+                        direct ?: throw e
+                    }
+                }
             }
         }
     }
@@ -1461,12 +1600,8 @@ class PlaybackManager private constructor(app: Context) {
             // does not start again.
             hlsTried = true
             val code = AudioStreamSupport.httpResponseCode(error)
-            if (!currentHls && (code == 403 || code == 410) &&
-                !currentStreamFromCache && AudioPrefs.get(context) == AudioQuality.AUTO
-            ) {
-                directBlockedUntilMs = System.currentTimeMillis() + DIRECT_COOLDOWN_MS
-                directBlockedNetwork = currentNetworkToken()
-                streamCache.clear()
+            if (!currentHls && (code == 403 || code == 404 || code == 410)) {
+                markDirectBlocked()
             }
             resumeMs = maxOf(player.currentPosition, state.positionMs).coerceAtLeast(0L)
             resumeTrackId = track.id

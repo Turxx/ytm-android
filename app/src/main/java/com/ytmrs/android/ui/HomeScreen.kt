@@ -50,10 +50,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ytmrs.android.HomeRegions
+import com.ytmrs.android.R
 import com.ytmrs.android.jam.JamManager
 import com.ytmrs.core.Target
 import com.ytmrs.core.Track
@@ -331,10 +333,18 @@ private fun HomeHeader(vm: HomeViewModel, onJam: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
+            .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         HomeLogo()
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = stringResource(R.string.app_name),
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.2).sp
+        )
         Spacer(Modifier.weight(1f))
         HeaderIconButton(Icons.Rounded.Groups, "Listen Together", onJam)
         HeaderIconButton(Icons.Default.Refresh, "Refresh Home", vm::refresh)
@@ -366,8 +376,8 @@ private fun HomeLogo(modifier: Modifier = Modifier) {
     val badge = MaterialTheme.colorScheme.primary
     Canvas(
         modifier = modifier
-            .width(104.dp)
-            .height(44.dp)
+            .width(58.dp)
+            .height(30.dp)
             .graphicsLayer()
     ) {
         val w = size.width

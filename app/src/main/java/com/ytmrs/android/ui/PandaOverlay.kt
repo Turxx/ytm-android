@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -171,6 +172,8 @@ fun PandaOverlay(
     edgeBandBottom: Dp = 210.dp,
     /** Search page: dock on the mini player, fixed and clear of the list. */
     searchDock: Boolean = false,
+    /** Use the black cat colours instead of orange. */
+    catBlack: Boolean = false,
 ) {
     val context = LocalContext.current
     val playbackState = playback.state
@@ -285,7 +288,10 @@ fun PandaOverlay(
     var timelineStandX by remember { mutableFloatStateOf(-1f) }
     var userPos by remember { mutableStateOf<Offset?>(null) }
     var dragging by remember { mutableStateOf(false) }
-    LaunchedEffect(searchDock) { if (searchDock) userPos = null }
+    val savedPos by produceState("", context) {
+        PandaPrefs.posFlow(context).collect { value = it }
+    }
+    var restoredPos by remember { mutableStateOf(false) }
     val askActive = rememberUpdatedState(askOpen)
     val events = remember { Channel<PandaEvent>(Channel.UNLIMITED) }
 
@@ -356,6 +362,29 @@ fun PandaOverlay(
         val hiddenX = if (edgeSide < 0) -(sizePx + with(density) { 24.dp.toPx() })
         else wPx + with(density) { 24.dp.toPx() }
 
+        // Restore the saved drag position once the screen size is known.
+        LaunchedEffect(savedPos, wPx, hPx) {
+            if (restoredPos) return@LaunchedEffect
+            val parts = savedPos.split(",")
+            if (savedPos.isNotEmpty() && parts.size != 2) {
+                restoredPos = true
+                return@LaunchedEffect
+            }
+            if (savedPos.isEmpty()) return@LaunchedEffect
+            val fx = parts[0].toFloatOrNull()
+            val fy = parts[1].toFloatOrNull()
+            restoredPos = true
+            if (fx == null || fy == null) return@LaunchedEffect
+            val minX = 0f
+            val maxX = (wPx - sizePx).coerceAtLeast(0f)
+            val minY = if (edgeOnly) allowedTopPx else topPx
+            val maxY = if (edgeOnly) allowedBottomPx else bottomPx
+            userPos = Offset(
+                (fx * wPx).coerceIn(minX, maxX),
+                (fy * hPx).coerceIn(minY, maxY)
+            )
+        }
+
         LaunchedEffect(
             motionEnabled, resumed, nowPlaying, wPx, hPx, topPx, bottomPx, userPos, dragging,
             sheetOpen, hiddenX, edgeOnly, allowedTopPx, allowedBottomPx, edgeX, searchDock
@@ -401,10 +430,12 @@ fun PandaOverlay(
                 if (searchDock) return Offset(((wPx - sizePx) / 2f).coerceAtLeast(0f), bottomPx)
                 val up = userPos
                 if (up != null) {
-                    if (edgeOnly) return Offset(edgeX, up.y.coerceIn(allowedTopPx, allowedBottomPx))
+                    // A placed companion stays where the user put it on every screen.
+                    val minY = if (edgeOnly) allowedTopPx else topPx
+                    val maxY = if (edgeOnly) allowedBottomPx else bottomPx
                     return Offset(
                         up.x.coerceIn(0f, (wPx - sizePx).coerceAtLeast(0f)),
-                        up.y.coerceIn(topPx, bottomPx)
+                        up.y.coerceIn(minY, maxY)
                     )
                 }
                 if (onTimeline) {
@@ -608,7 +639,8 @@ fun PandaOverlay(
                     glasses = nowPlaying,
                     onTimeline = nowPlaying || freelyPlaced,
                     mirror = edgeSide > 0 && !nowPlaying && !freelyPlaced,
-                    showShadow = !nowPlaying && !freelyPlaced && pandaState == PandaState.WALKING
+                    showShadow = !nowPlaying && !freelyPlaced && pandaState == PandaState.WALKING,
+                    black = catBlack
                 )
                 "prax" -> DancingCompanion(
                     playing = playbackState.playing,
@@ -619,7 +651,7 @@ fun PandaOverlay(
                     modifier = Modifier.fillMaxSize(),
                     clock = { seconds.floatValue },
                     cycle = { cycle.floatValue },
-                    hat = !morning,
+                    hat = true,
                     glasses = nowPlaying,
                     onTimeline = nowPlaying || freelyPlaced,
                     mirror = edgeSide > 0 && !nowPlaying && !freelyPlaced,
@@ -647,8 +679,7 @@ fun PandaOverlay(
                                         change.consume()
                                         scope.launch {
                                             val cur = pos.value
-                                            val nx = if (edgeOnly) edgeX
-                                            else (cur.x + dragAmount.x).coerceIn(0f, (wPx - sizePx).coerceAtLeast(0f))
+                                            val nx = (cur.x + dragAmount.x).coerceIn(0f, (wPx - sizePx).coerceAtLeast(0f))
                                             val minY = if (edgeOnly) allowedTopPx else topPx
                                             val maxY = if (edgeOnly) allowedBottomPx else bottomPx
                                             val ny = (cur.y + dragAmount.y).coerceIn(minY, maxY)
@@ -658,10 +689,16 @@ fun PandaOverlay(
                                     onDragEnd = {
                                         userPos = pos.value
                                         dragging = false
+                                        scope.launch {
+                                            PandaPrefs.setPos(context, pos.value.x / wPx, pos.value.y / hPx)
+                                        }
                                     },
                                     onDragCancel = {
                                         userPos = pos.value
                                         dragging = false
+                                        scope.launch {
+                                            PandaPrefs.setPos(context, pos.value.x / wPx, pos.value.y / hPx)
+                                        }
                                     }
                                 )
                             }

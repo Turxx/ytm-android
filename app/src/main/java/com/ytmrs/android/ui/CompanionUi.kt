@@ -86,6 +86,7 @@ fun CompanionBar(
     val scope = rememberCoroutineScope()
     val downloads by DownloadManager.items.collectAsState()
     val downloadProgress by DownloadManager.progress.collectAsState()
+    val catColor by com.ytmrs.android.PandaPrefs.catColorFlow(context).collectAsState(initial = "orange")
 
     var message by remember { mutableStateOf("Hey! Let's vibe to this one.") }
     var suggestions by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -309,7 +310,8 @@ fun CompanionBar(
                         modifier = Modifier.size(84.dp),
                         clock = { 0f },
                         cycle = { 0f },
-                        glasses = false
+                        glasses = false,
+                        black = catColor == "black"
                     )
                     else -> DancingCompanion(
                         playing = state.playing,

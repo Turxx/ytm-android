@@ -71,6 +71,68 @@ internal object AudioStreamSupport {
             .build()
     }
 
+    private val probeClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    /** Many networks cut googlevideo file URLs off at 1 MiB with HTTP 403. */
+    private const val DIRECT_CUTOFF_BYTES = 1L shl 20
+    private const val PROBE_BYTES = 64L * 1024L
+
+    /**
+     * Checks that a direct googlevideo stream can be read past the 1 MiB cut-off.
+     *
+     * Songs that stall mid-play do so because the URL is cut off at 1 MiB. One
+     * small Range request near the end of the file shows whether the whole file
+     * is readable. When the answer is no, playback uses HLS instead so the song
+     * never stalls. Network errors are treated as usable, and the normal error
+     * fallback still handles them.
+     */
+    suspend fun directStreamIsComplete(stream: StreamInfo): Boolean {
+        if (stream.hls) return true
+        val url = stream.url
+        if (url.isBlank()) return false
+        val size = stream.size.toLong()
+        val hasSize = size > 0L
+        // Files no larger than the cut-off point cannot stall on it.
+        if (hasSize && size <= DIRECT_CUTOFF_BYTES) return true
+        val start = if (hasSize) {
+            (size - PROBE_BYTES).coerceAtLeast(0L)
+        } else {
+            // Unknown size: probe just past the cut-off point.
+            DIRECT_CUTOFF_BYTES
+        }
+        val end = start + PROBE_BYTES - 1
+        return suspendCancellableCoroutine { cont ->
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", stream.userAgent)
+                .header("Accept-Encoding", "identity")
+                .header("Range", "bytes=$start-$end")
+                .build()
+            val call = probeClient.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resume(true)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { resp ->
+                        val code = resp.code
+                        val ok = code == 200 || code == 206 || (code == 416 && !hasSize)
+                        if (cont.isActive) cont.resume(ok)
+                    }
+                }
+            })
+        }
+    }
+
     /** Unwraps cause chain to find an HTTP response status code from Media3. */
     @OptIn(UnstableApi::class)
     fun httpResponseCode(error: Throwable?): Int? {

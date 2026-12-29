@@ -291,24 +291,15 @@ fun PandaMascot(
                 }
 
                 // ---- Belly with jagged fur edge -----------------------------
+                // Heart shaped white stomach.
                 val belly = Path().apply {
-                    moveTo(50f * u, 58.2f * u)
-                    cubicTo(55f * u, 58.2f * u, 59f * u, 60.4f * u, 60.8f * u, 63f * u)
-                    lineTo(64.2f * u, 62.2f * u)
-                    lineTo(61.8f * u, 65.2f * u)
-                    lineTo(65f * u, 66.2f * u)
-                    lineTo(62f * u, 68.6f * u)
-                    lineTo(64.5f * u, 70.8f * u)
-                    lineTo(61f * u, 72.4f * u)
-                    cubicTo(60.6f * u, 80f * u, 56.5f * u, 85.8f * u, 50f * u, 85.8f * u)
-                    cubicTo(43.5f * u, 85.8f * u, 39.4f * u, 80f * u, 39f * u, 72.4f * u)
-                    lineTo(35.5f * u, 70.8f * u)
-                    lineTo(38f * u, 68.6f * u)
-                    lineTo(35f * u, 66.2f * u)
-                    lineTo(38.2f * u, 65.2f * u)
-                    lineTo(35.8f * u, 62.2f * u)
-                    lineTo(39.2f * u, 63f * u)
-                    cubicTo(41f * u, 60.4f * u, 45f * u, 58.2f * u, 50f * u, 58.2f * u)
+                    moveTo(50f * u, 86f * u)
+                    cubicTo(45.5f * u, 82f * u, 34.5f * u, 74f * u, 34.5f * u, 66f * u)
+                    cubicTo(34.5f * u, 61f * u, 38.4f * u, 57.6f * u, 42.8f * u, 57.6f * u)
+                    cubicTo(46.2f * u, 57.6f * u, 48.8f * u, 59.8f * u, 50f * u, 62.8f * u)
+                    cubicTo(51.2f * u, 59.8f * u, 53.8f * u, 57.6f * u, 57.2f * u, 57.6f * u)
+                    cubicTo(61.6f * u, 57.6f * u, 65.5f * u, 61f * u, 65.5f * u, 66f * u)
+                    cubicTo(65.5f * u, 74f * u, 54.5f * u, 82f * u, 50f * u, 86f * u)
                     close()
                 }
                 drawPath(belly, white)
@@ -372,27 +363,11 @@ fun PandaMascot(
                 drawPath(headPath, white)
                 clipPath(headPath) {
                     drawOval(shadeBlue, Offset(25.5f * u, 57.8f * u), Size(49f * u, 14f * u))
-                    if (hat) {
-                        drawOval(Color(0xFFC5D5EB), Offset(28f * u, 21f * u), Size(44f * u, 11.6f * u))
-                    } else {
-                        drawOval(Color(0xFFC5D5EB).copy(alpha = 0.55f), Offset(30f * u, 21f * u), Size(40f * u, 5f * u))
-                    }
+                    drawOval(Color(0xFFC5D5EB), Offset(28f * u, 21f * u), Size(44f * u, 11.6f * u))
                     drawOval(Color(0xFFC5D5EB), Offset(22f * u, 34f * u), Size(9f * u, 22f * u))
                     drawOval(Color(0xFFC5D5EB), Offset(69f * u, 34f * u), Size(9f * u, 22f * u))
                 }
                 drawPath(headPath, outline, style = sw(1.15f))
-
-                if (!hat) {
-                    // Morning look: small fur tuft instead of the nightcap.
-                    val tuft = Path().apply {
-                        moveTo(45f * u, 21.6f * u)
-                        cubicTo(43.8f * u, 18f * u, 46.4f * u, 15.4f * u, 49.2f * u, 18.6f * u)
-                        cubicTo(50.4f * u, 14.6f * u, 54.2f * u, 16.2f * u, 53.2f * u, 21.2f * u)
-                        close()
-                    }
-                    drawPath(tuft, slateDeep)
-                    drawPath(tuft, outline, style = sw(1.0f))
-                }
 
                 // Eyebrows: small white marks above the patches.
                 drawArc(
@@ -482,8 +457,8 @@ fun PandaMascot(
                     style = sw(0.85f)
                 )
 
-                // ---- Nightcap (not worn in the morning) ---------------------
-                if (hat) {
+                // ---- Nightcap (always worn, morning and evening) ------------
+                run {
                     val hatSwing = when (pose) {
                         PandaState.CLIMBING_DOWN -> step * 7f
                         PandaState.WALKING -> step * 4f
@@ -557,6 +532,7 @@ fun CatMascot(
     showShadow: Boolean = false,
     glasses: Boolean = false,
     forceBlink: Boolean = false,
+    black: Boolean = false,
 ) {
     Canvas(modifier.graphicsLayer()) {
         val t = clock()
@@ -565,12 +541,13 @@ fun CatMascot(
         val ox = (size.width - 100f * u) / 2f
         val oy = (size.height - 100f * u) / 2f
 
-        val orange = Color(0xFFE8944A)
-        val orangeDark = Color(0xFFB96A2C)
-        val cream = Color(0xFFFFF1DA)
+        val orange = if (black) Color(0xFF26262E) else Color(0xFFE8944A)
+        val orangeDark = if (black) Color(0xFF14141A) else Color(0xFFB96A2C)
+        val cream = if (black) Color.White else Color(0xFFFFF1DA)
         val ink = Color(0xFF2A1B12)
+        val line = if (black) Color(0xFFEDEDF2) else ink
         val pink = Color(0xFFF28BA8)
-        val amber = Color(0xFF8BD16A)
+        val amber = if (black) Color(0xFF0B0B10) else Color(0xFF8BD16A)
 
         fun sw(w: Float) = Stroke(width = w * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
@@ -627,9 +604,19 @@ fun CatMascot(
                 drawOval(cream, Offset((37f + footOff) * u, 84f * u), Size(7f * u, 4f * u))
                 drawOval(cream, Offset((56f - footOff) * u, 84f * u), Size(7f * u, 4f * u))
 
-                // Body and belly.
+                // Body and heart shaped stomach.
                 drawOval(orange, Offset(29f * u, 49f * u), Size(42f * u, 39f * u))
-                drawOval(cream, Offset(39f * u, 58f * u), Size(22f * u, 25f * u))
+                val heart = Path().apply {
+                    moveTo(50f * u, 83f * u)
+                    cubicTo(46.4f * u, 79.4f * u, 37.4f * u, 73f * u, 37.4f * u, 66.4f * u)
+                    cubicTo(37.4f * u, 62f * u, 40.7f * u, 58.8f * u, 44.3f * u, 58.8f * u)
+                    cubicTo(47.1f * u, 58.8f * u, 49.3f * u, 60.6f * u, 50f * u, 63f * u)
+                    cubicTo(50.7f * u, 60.6f * u, 52.9f * u, 58.8f * u, 55.7f * u, 58.8f * u)
+                    cubicTo(59.3f * u, 58.8f * u, 62.6f * u, 62f * u, 62.6f * u, 66.4f * u)
+                    cubicTo(62.6f * u, 73f * u, 53.6f * u, 79.4f * u, 50f * u, 83f * u)
+                    close()
+                }
+                drawPath(heart, cream)
 
                 // Arms. Raise them when waving.
                 val lift = if (pose == PandaState.WAVING) 13f + sin(t * 9f) * 4f else 0f
@@ -689,8 +676,16 @@ fun CatMascot(
                 val leftEye = Offset(39f * u, 38f * u)
                 val rightEye = Offset(61f * u, 38f * u)
                 if (eyesClosed) {
-                    drawLine(ink, Offset(35f * u, 38f * u), Offset(43f * u, 38f * u), 2.2f * u, StrokeCap.Round)
-                    drawLine(ink, Offset(57f * u, 38f * u), Offset(65f * u, 38f * u), 2.2f * u, StrokeCap.Round)
+                    drawLine(line, Offset(35f * u, 38f * u), Offset(43f * u, 38f * u), 2.2f * u, StrokeCap.Round)
+                    drawLine(line, Offset(57f * u, 38f * u), Offset(65f * u, 38f * u), 2.2f * u, StrokeCap.Round)
+                } else if (black) {
+                    // Black cat: white eyes with big black pupils.
+                    drawOval(Color.White, Offset(34.5f * u, 32.5f * u), Size(9.5f * u, 11f * u))
+                    drawOval(Color.White, Offset(56.5f * u, 32.5f * u), Size(9.5f * u, 11f * u))
+                    drawOval(amber, Offset(37f * u, 34f * u), Size(5.2f * u, 8f * u))
+                    drawOval(amber, Offset(58.2f * u, 34f * u), Size(5.2f * u, 8f * u))
+                    drawCircle(Color.White, 1.0f * u, Offset(38.6f * u, 35.8f * u))
+                    drawCircle(Color.White, 1.0f * u, Offset(59.8f * u, 35.8f * u))
                 } else {
                     drawOval(amber, Offset(34.5f * u, 33f * u), Size(9f * u, 10f * u))
                     drawOval(amber, Offset(56.5f * u, 33f * u), Size(9f * u, 10f * u))
@@ -707,23 +702,23 @@ fun CatMascot(
                     },
                     pink
                 )
-                drawArc(ink, 15f, 150f, false, Offset(45f * u, 47f * u), Size(5f * u, 5f * u), style = sw(1.3f))
-                drawArc(ink, 15f, 150f, false, Offset(50f * u, 47f * u), Size(5f * u, 5f * u), style = sw(1.3f))
+                drawArc(line, 15f, 150f, false, Offset(45f * u, 47f * u), Size(5f * u, 5f * u), style = sw(1.3f))
+                drawArc(line, 15f, 150f, false, Offset(50f * u, 47f * u), Size(5f * u, 5f * u), style = sw(1.3f))
 
                 // Whiskers.
-                drawLine(ink, Offset(29f * u, 45f * u), Offset(19f * u, 43f * u), 1.2f * u, StrokeCap.Round)
-                drawLine(ink, Offset(29f * u, 48f * u), Offset(19f * u, 50f * u), 1.2f * u, StrokeCap.Round)
-                drawLine(ink, Offset(71f * u, 45f * u), Offset(81f * u, 43f * u), 1.2f * u, StrokeCap.Round)
-                drawLine(ink, Offset(71f * u, 48f * u), Offset(81f * u, 50f * u), 1.2f * u, StrokeCap.Round)
+                drawLine(line, Offset(29f * u, 45f * u), Offset(19f * u, 43f * u), 1.2f * u, StrokeCap.Round)
+                drawLine(line, Offset(29f * u, 48f * u), Offset(19f * u, 50f * u), 1.2f * u, StrokeCap.Round)
+                drawLine(line, Offset(71f * u, 45f * u), Offset(81f * u, 43f * u), 1.2f * u, StrokeCap.Round)
+                drawLine(line, Offset(71f * u, 48f * u), Offset(81f * u, 50f * u), 1.2f * u, StrokeCap.Round)
 
                 // Cheeks.
                 drawCircle(pink.copy(alpha = 0.45f), 3.2f * u, Offset(33f * u, 45f * u))
                 drawCircle(pink.copy(alpha = 0.45f), 3.2f * u, Offset(67f * u, 45f * u))
 
                 if (glasses) {
-                    drawCircle(ink, 9.5f * u, leftEye, style = sw(2.2f))
-                    drawCircle(ink, 9.5f * u, rightEye, style = sw(2.2f))
-                    drawLine(ink, Offset(48f * u, 37f * u), Offset(52f * u, 37f * u), 2f * u, StrokeCap.Round)
+                    drawCircle(line, 9.5f * u, leftEye, style = sw(2.2f))
+                    drawCircle(line, 9.5f * u, rightEye, style = sw(2.2f))
+                    drawLine(line, Offset(48f * u, 37f * u), Offset(52f * u, 37f * u), 2f * u, StrokeCap.Round)
                 }
             }
         }
