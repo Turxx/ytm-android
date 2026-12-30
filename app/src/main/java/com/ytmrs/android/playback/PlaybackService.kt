@@ -239,7 +239,12 @@ class PlaybackService : MediaSessionService() {
             } catch (_: Exception) {
                 // Ignore.
             }
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
             NowPlayingWidget.updateAll(this)
             return
         }

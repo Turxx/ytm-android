@@ -33,14 +33,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -449,11 +447,9 @@ private fun OptionSheet(
     onSelect: (SettingsOption) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetGlass = LocalThemeStyle.current == AppThemeStyle.GLASS
-    ModalBottomSheet(
+    AppBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = state,
         containerColor = sheetContainerColor(),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = if (sheetGlass) null else { { DefaultSheetDragHandle() } }
@@ -484,7 +480,6 @@ private fun SearchableOptionSheet(
     onSelect: (SettingsOption) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
     val filtered = remember(query, options) {
         val q = query.trim().lowercase()
@@ -492,9 +487,8 @@ private fun SearchableOptionSheet(
         else options.filter { it.label.lowercase().contains(q) || it.value.lowercase().contains(q) }
     }
     val sheetGlass = LocalThemeStyle.current == AppThemeStyle.GLASS
-    ModalBottomSheet(
+    AppBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = state,
         containerColor = sheetContainerColor(),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = if (sheetGlass) null else { { DefaultSheetDragHandle() } }

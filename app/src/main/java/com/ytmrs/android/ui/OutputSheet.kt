@@ -44,10 +44,8 @@ import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -253,7 +251,6 @@ private fun outputIcon(kind: OutputKind): ImageVector = when (kind) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OutputSheet(playback: PlaybackManager, onDismiss: () -> Unit) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val routes = rememberOutputRoutes()
     val volume = rememberMediaVolume()
     val state = playback.state
@@ -265,9 +262,8 @@ fun OutputSheet(playback: PlaybackManager, onDismiss: () -> Unit) {
     val dark = if (glass) album.gradientBottom else Color(0xFF23231D)
     val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 
-    ModalBottomSheet(
+    AppBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = Color.Transparent,
         scrimColor = Color.Black.copy(alpha = 0.5f),
         dragHandle = {

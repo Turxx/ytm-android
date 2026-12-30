@@ -40,12 +40,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -114,8 +112,6 @@ fun LibraryScreen(
     var newPlaylistName by remember { mutableStateOf("") }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var signOutConfirm by remember { mutableStateOf(false) }
-    val accountSheetState = rememberModalBottomSheetState()
-    val plusSheetState = rememberModalBottomSheetState()
     var scanDenied by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -439,9 +435,8 @@ fun LibraryScreen(
         }
 
         if (showPlusSheet) {
-            ModalBottomSheet(
+            AppBottomSheet(
                 onDismissRequest = { showPlusSheet = false },
-                sheetState = plusSheetState,
                 containerColor = sheetContainerColor(),
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 dragHandle = if (glass) null else { { DefaultSheetDragHandle() } }
@@ -495,9 +490,8 @@ fun LibraryScreen(
         }
 
         if (showAccountSheet) {
-            ModalBottomSheet(
+            AppBottomSheet(
                 onDismissRequest = { showAccountSheet = false },
-                sheetState = accountSheetState,
                 containerColor = sheetContainerColor(),
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 dragHandle = if (glass) null else { { DefaultSheetDragHandle() } }

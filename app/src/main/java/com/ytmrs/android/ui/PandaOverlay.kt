@@ -636,7 +636,7 @@ fun PandaOverlay(
                     modifier = Modifier.fillMaxSize(),
                     clock = { seconds.floatValue },
                     cycle = { cycle.floatValue },
-                    glasses = nowPlaying,
+                    glasses = nowPlaying && !catBlack,
                     onTimeline = nowPlaying || freelyPlaced,
                     mirror = edgeSide > 0 && !nowPlaying && !freelyPlaced,
                     showShadow = !nowPlaying && !freelyPlaced && pandaState == PandaState.WALKING,

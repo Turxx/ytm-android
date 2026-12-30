@@ -41,7 +41,8 @@ class NowPlayingWidget : AppWidgetProvider() {
     companion object {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private val artCache = ConcurrentHashMap<String, Bitmap>()
-        private val favorites = ConcurrentHashMap.newKeySet<String>()
+        private val favorites: MutableSet<String> =
+            java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
         private var lastUpdate = 0L
 
         fun setFavorite(id: String, liked: Boolean) {

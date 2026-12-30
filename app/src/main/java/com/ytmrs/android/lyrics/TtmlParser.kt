@@ -224,7 +224,7 @@ object TtmlParser {
                 val key = attr(blockAttrs, "for") ?: continue
                 val idx = keys[key] ?: continue
                 val value = LyricText.clean(blockBody)
-                if (value.isNotEmpty()) translations.putIfAbsent(idx, (blockLang ?: "und") to value)
+                if (value.isNotEmpty() && idx !in translations) translations[idx] = (blockLang ?: "und") to value
             }
         }
 
@@ -239,13 +239,13 @@ object TtmlParser {
                     val key = attr(item.groupValues[2], "for") ?: continue
                     val idx = keys[key] ?: continue
                     val value = LyricText.clean(item.groupValues[3])
-                    if (value.isNotEmpty()) transliterations.putIfAbsent(idx, value)
+                    if (value.isNotEmpty() && idx !in transliterations) transliterations[idx] = value
                 }
             } else {
                 val key = attr(block.groupValues[1], "for") ?: continue
                 val idx = keys[key] ?: continue
                 val value = LyricText.clean(block.groupValues[2])
-                if (value.isNotEmpty()) transliterations.putIfAbsent(idx, value)
+                if (value.isNotEmpty() && idx !in transliterations) transliterations[idx] = value
             }
         }
 

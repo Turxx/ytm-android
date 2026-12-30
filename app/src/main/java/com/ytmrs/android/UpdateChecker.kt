@@ -159,8 +159,12 @@ object UpdateChecker {
             val escaped = match.groupValues[1]
                 .replace("&lt;", "<").replace("&gt;", ">")
                 .replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
-            val text = android.text.Html.fromHtml(escaped, android.text.Html.FROM_HTML_MODE_LEGACY)
-                .toString().trim()
+            val text = (if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                android.text.Html.fromHtml(escaped, android.text.Html.FROM_HTML_MODE_LEGACY)
+            } else {
+                @Suppress("DEPRECATION")
+                android.text.Html.fromHtml(escaped)
+            }).toString().trim()
             return text.take(1500)
         }
     }

@@ -280,8 +280,10 @@ object Autoplay {
                 if (t.id.isBlank() || t.id in excludeIds) continue
                 val fp = fingerprint(t)
                 if (fp.isNotBlank() && !seenFps.add(fp)) continue
-                if (candidates.putIfAbsent(t.id, t) == null) bonus[t.id] = weight
-                else if (weight > (bonus[t.id] ?: 0.0)) bonus[t.id] = weight
+                if (!candidates.containsKey(t.id)) {
+                    candidates[t.id] = t
+                    bonus[t.id] = weight
+                } else if (weight > (bonus[t.id] ?: 0.0)) bonus[t.id] = weight
             }
         }
 
