@@ -17,7 +17,21 @@ object CoreClient {
         synchronized(this) {
             if (instance == null) {
                 val dir = File(context.filesDir, "core").apply { mkdirs() }
-                instance = YtmClient(dir.absolutePath)
+                val client = YtmClient(dir.absolutePath)
+                // Put the saved sign-in back at once, so playback is signed
+                // in before any network check runs. Keep account index, page ID
+                // and visitor ID too.
+                AccountStore.loadSession()?.let { session ->
+                    runCatching {
+                        client.restoreSession(
+                            session.cookie,
+                            session.index.toUInt(),
+                            session.pageId,
+                            session.visitorData
+                        )
+                    }
+                }
+                instance = client
             }
         }
     }
@@ -39,7 +53,12 @@ object CoreClient {
      * Call after signed-in work. Never logs the value.
      */
     fun persistSession() {
-        val cookie = runCatching { ytm.sessionCookie() }.getOrNull()
-        if (cookie != null) AccountStore.save(cookie)
+        val cookie = runCatching { ytm.sessionCookie() }.getOrNull() ?: return
+        val index = runCatching { ytm.sessionIndex() }.getOrDefault(0u).toInt()
+        val pageId = runCatching { ytm.sessionPageId() }.getOrNull()
+        val visitorData = runCatching { ytm.sessionVisitorData() }.getOrNull()
+        AccountStore.saveSession(cookie, index, pageId, visitorData)
+        // Keep the older cookie store in sync for code that still reads it.
+        AccountStore.save(cookie)
     }
 }

@@ -33,6 +33,17 @@ object AccountStore {
     @Volatile
     private var lastSaved: String? = null
 
+    /** Saved session details for a signed-in account. */
+    data class Session(
+        val cookie: String,
+        val index: Int,
+        val pageId: String?,
+        val visitorData: String?
+    )
+
+    private const val KEY_SESSION_IV = "session_iv"
+    private const val KEY_SESSION_DATA = "session_data"
+
     fun init(context: Context) {
         app = context.applicationContext
     }
@@ -58,6 +69,62 @@ object AccountStore {
             prefs.edit().clear().apply()
             lastSaved = null
             null
+        }
+    }
+
+    /** The saved session details, or a cookie-only session when only the
+     *  older cookie store exists. */
+    @Synchronized
+    fun loadSession(): Session? {
+        val prefs = prefs() ?: return null
+        val iv = prefs.getString(KEY_SESSION_IV, null)
+        val data = prefs.getString(KEY_SESSION_DATA, null)
+        if (iv != null && data != null) {
+            return try {
+                val text = decrypt(
+                    Base64.decode(iv, Base64.NO_WRAP),
+                    Base64.decode(data, Base64.NO_WRAP)
+                )
+                val json = org.json.JSONObject(text)
+                Session(
+                    cookie = json.getString("cookie"),
+                    index = json.optInt("index", 0),
+                    pageId = json.optString("pageId").takeIf { it.isNotBlank() },
+                    visitorData = json.optString("visitorData").takeIf { it.isNotBlank() }
+                )
+            } catch (e: Exception) {
+                android.util.Log.w("AccountStore", "session load failed: ${e.javaClass.simpleName}: ${e.message}")
+                null
+            }
+        }
+        // Fall back to the older cookie-only store.
+        val cookie = load()
+        return cookie?.let { Session(it, 0, null, null) }
+    }
+
+    /** Encrypt and store the full session details. */
+    @Synchronized
+    fun saveSession(cookie: String?, index: Int, pageId: String?, visitorData: String?) {
+        if (cookie.isNullOrEmpty()) return
+        val prefs = prefs() ?: return
+        try {
+            val json = org.json.JSONObject().apply {
+                put("cookie", cookie)
+                put("index", index)
+                put("pageId", pageId ?: org.json.JSONObject.NULL)
+                put("visitorData", visitorData ?: org.json.JSONObject.NULL)
+            }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            val iv = cipher.iv
+            val encrypted = cipher.doFinal(json.toString().toByteArray(Charsets.UTF_8))
+            prefs.edit()
+                .putString(KEY_SESSION_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                .putString(KEY_SESSION_DATA, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .apply()
+            lastSaved = cookie
+        } catch (e: Exception) {
+            android.util.Log.w("AccountStore", "session save failed: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 

@@ -219,6 +219,18 @@ impl Api {
         self.session.read().unwrap().is_some()
     }
 
+    pub fn session_index(&self) -> u32 {
+        self.session.read().unwrap().as_ref().map(|s| s.session_index).unwrap_or(0)
+    }
+
+    pub fn session_page_id(&self) -> Option<String> {
+        self.session.read().unwrap().as_ref().and_then(|s| s.page_id.clone())
+    }
+
+    pub fn session_visitor_data(&self) -> Option<String> {
+        self.session.read().unwrap().as_ref().and_then(|s| s.visitor_data.clone())
+    }
+
     /// The cookie header of the signed-in session (for the app's encrypted store).
     pub fn cookie(&self) -> Option<String> {
         self.session.read().unwrap().as_ref().map(|s| s.cookie.clone())
@@ -235,6 +247,29 @@ impl Api {
     /// Forget the signed-in session.
     pub fn sign_out(&self) {
         *self.session.write().unwrap() = None;
+    }
+
+    /// Put a saved cookie header back into the core without a network check.
+    /// Used at startup so playback is signed in at once, even when YouTube's
+    /// validation page is slow or behind a traffic check. `sign_in` refreshes
+    /// the full session details later.
+    pub fn restore_session(
+        &self,
+        cookie: &str,
+        session_index: u32,
+        page_id: Option<String>,
+        visitor_data: Option<String>,
+    ) -> bool {
+        let cookie = cookie.trim();
+        if cookie.is_empty() {
+            return false;
+        }
+        let session = Session::new(cookie.to_owned(), session_index, page_id, visitor_data);
+        if !session.has_auth_cookie() {
+            return false;
+        }
+        *self.session.write().unwrap() = Some(session);
+        true
     }
 
     /// Check a cookie header from the sign-in WebView with YouTube and read
@@ -264,6 +299,13 @@ impl Api {
                 status: status.as_u16(),
                 msg: String::new(),
             });
+        }
+        let lower_html = html.to_ascii_lowercase();
+        if ["google.com/sorry", "unusual traffic", "recaptcha", "not a bot"]
+            .iter()
+            .any(|m| lower_html.contains(m))
+        {
+            bail!("Google's traffic check blocked the sign-in check. Try again in a moment.");
         }
         anyhow::ensure!(
             html.contains("\"USER_SESSION_ID\":\""),
@@ -689,6 +731,23 @@ mod tests {
         assert!(!updated.cookie.contains("OTHER=1"));
         assert!(!updated.cookie.contains("deleted"));
         assert!(s.updated(["SID=old; Domain=.youtube.com"]).is_none());
+    }
+
+    #[test]
+    fn restore_session_keeps_saved_session_details() {
+        use std::fs;
+        let dir = std::env::temp_dir().join("ytm_restore_test");
+        let _ = fs::remove_dir_all(&dir);
+        let api = Api::new(dir.clone());
+        assert!(!api.signed_in());
+        assert!(api.restore_session("SAPISID=abc; SID=xyz", 7, Some("page123".to_owned()), Some("visitor9".to_owned())));
+        assert!(api.signed_in());
+        assert_eq!(api.session_index(), 7);
+        assert_eq!(api.session_page_id().as_deref(), Some("page123"));
+        assert_eq!(api.session_visitor_data().as_deref(), Some("visitor9"));
+        assert!(!api.restore_session("PREF=f1=50000000", 0, None, None));
+        assert!(api.signed_in());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -779,6 +779,14 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -832,6 +840,8 @@ internal interface UniffiLib : Library {
     ): Long
     fun uniffi_ytm_core_fn_method_ytmclient_rating(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,
     ): Long
+    fun uniffi_ytm_core_fn_method_ytmclient_restore_session(`ptr`: Pointer,`cookie`: RustBuffer.ByValue,`sessionIndex`: Int,`pageId`: RustBuffer.ByValue,`visitorData`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     fun uniffi_ytm_core_fn_method_ytmclient_search(`ptr`: Pointer,`query`: RustBuffer.ByValue,`filter`: RustBuffer.ByValue,
     ): Long
     fun uniffi_ytm_core_fn_method_ytmclient_search_lead(`ptr`: Pointer,`query`: RustBuffer.ByValue,
@@ -839,6 +849,12 @@ internal interface UniffiLib : Library {
     fun uniffi_ytm_core_fn_method_ytmclient_search_more(`ptr`: Pointer,`token`: RustBuffer.ByValue,`filter`: RustBuffer.ByValue,
     ): Long
     fun uniffi_ytm_core_fn_method_ytmclient_session_cookie(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ytm_core_fn_method_ytmclient_session_index(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): Int
+    fun uniffi_ytm_core_fn_method_ytmclient_session_page_id(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_ytm_core_fn_method_ytmclient_session_visitor_data(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_ytm_core_fn_method_ytmclient_sign_in(`ptr`: Pointer,`cookie`: RustBuffer.ByValue,
     ): Long
@@ -1004,6 +1020,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_ytm_core_checksum_method_ytmclient_rating(
     ): Short
+    fun uniffi_ytm_core_checksum_method_ytmclient_restore_session(
+    ): Short
     fun uniffi_ytm_core_checksum_method_ytmclient_search(
     ): Short
     fun uniffi_ytm_core_checksum_method_ytmclient_search_lead(
@@ -1011,6 +1029,12 @@ internal interface UniffiLib : Library {
     fun uniffi_ytm_core_checksum_method_ytmclient_search_more(
     ): Short
     fun uniffi_ytm_core_checksum_method_ytmclient_session_cookie(
+    ): Short
+    fun uniffi_ytm_core_checksum_method_ytmclient_session_index(
+    ): Short
+    fun uniffi_ytm_core_checksum_method_ytmclient_session_page_id(
+    ): Short
+    fun uniffi_ytm_core_checksum_method_ytmclient_session_visitor_data(
     ): Short
     fun uniffi_ytm_core_checksum_method_ytmclient_sign_in(
     ): Short
@@ -1095,6 +1119,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_ytm_core_checksum_method_ytmclient_rating() != 3670.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_ytm_core_checksum_method_ytmclient_restore_session() != 2243.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_ytm_core_checksum_method_ytmclient_search() != 23871.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1105,6 +1132,15 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ytm_core_checksum_method_ytmclient_session_cookie() != 58236.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ytm_core_checksum_method_ytmclient_session_index() != 56041.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ytm_core_checksum_method_ytmclient_session_page_id() != 39815.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_ytm_core_checksum_method_ytmclient_session_visitor_data() != 54702.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_ytm_core_checksum_method_ytmclient_sign_in() != 28849.toShort()) {
@@ -1608,6 +1644,12 @@ public interface YtmClientInterface {
     suspend fun `rating`(`videoId`: kotlin.String): Rating?
     
     /**
+     * Restore a saved cookie header at startup, without a network check.
+     * Returns true when the session is active.
+     */
+    fun `restoreSession`(`cookie`: kotlin.String, `sessionIndex`: kotlin.UInt, `pageId`: kotlin.String?, `visitorData`: kotlin.String?): kotlin.Boolean
+    
+    /**
      * One page of a filtered search.
      */
     suspend fun `search`(`query`: kotlin.String, `filter`: SearchFilter): SearchPage
@@ -1628,6 +1670,12 @@ public interface YtmClientInterface {
      * `None` when signed out. Never log this value.
      */
     fun `sessionCookie`(): kotlin.String?
+    
+    fun `sessionIndex`(): kotlin.UInt
+    
+    fun `sessionPageId`(): kotlin.String?
+    
+    fun `sessionVisitorData`(): kotlin.String?
     
     /**
      * Check the cookies captured by the sign-in WebView with YouTube and keep
@@ -2111,6 +2159,22 @@ open class YtmClient: Disposable, AutoCloseable, YtmClientInterface {
 
     
     /**
+     * Restore a saved cookie header at startup, without a network check.
+     * Returns true when the session is active.
+     */override fun `restoreSession`(`cookie`: kotlin.String, `sessionIndex`: kotlin.UInt, `pageId`: kotlin.String?, `visitorData`: kotlin.String?): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ytm_core_fn_method_ytmclient_restore_session(
+        it, FfiConverterString.lower(`cookie`),FfiConverterUInt.lower(`sessionIndex`),FfiConverterOptionalString.lower(`pageId`),FfiConverterOptionalString.lower(`visitorData`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * One page of a filtered search.
      */
     @Throws(CoreException::class)
@@ -2191,6 +2255,42 @@ open class YtmClient: Disposable, AutoCloseable, YtmClientInterface {
     callWithPointer {
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_ytm_core_fn_method_ytmclient_session_cookie(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `sessionIndex`(): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ytm_core_fn_method_ytmclient_session_index(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `sessionPageId`(): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ytm_core_fn_method_ytmclient_session_page_id(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    override fun `sessionVisitorData`(): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_ytm_core_fn_method_ytmclient_session_visitor_data(
         it, _status)
 }
     }

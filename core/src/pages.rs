@@ -39,6 +39,30 @@ impl YtmClient {
         self.api.cookie()
     }
 
+    /// Restore a saved cookie header at startup, without a network check.
+    /// Returns true when the session is active.
+    pub fn restore_session(
+        &self,
+        cookie: String,
+        session_index: u32,
+        page_id: Option<String>,
+        visitor_data: Option<String>,
+    ) -> bool {
+        self.api.restore_session(&cookie, session_index, page_id, visitor_data)
+    }
+
+    pub fn session_index(&self) -> u32 {
+        self.api.session_index()
+    }
+
+    pub fn session_page_id(&self) -> Option<String> {
+        self.api.session_page_id()
+    }
+
+    pub fn session_visitor_data(&self) -> Option<String> {
+        self.api.session_visitor_data()
+    }
+
     /// Forget the signed-in session.
     pub fn sign_out(&self) {
         self.api.sign_out();

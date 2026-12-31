@@ -454,11 +454,20 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Load the saved session from disk first. Validate only when online. */
     private fun restore() {
-        val cookie = AccountStore.load()
-        if (cookie == null) {
+        val session = AccountStore.loadSession()
+        if (session == null) {
             state = AccountUi(restored = true)
             revision++
             return
+        }
+        // Restore the full session in the core at once, without a network check.
+        runCatching {
+            CoreClient.ytm.restoreSession(
+                session.cookie,
+                session.index.toUInt(),
+                session.pageId,
+                session.visitorData
+            )
         }
         val cached = AccountStore.loadProfile()
         state = AccountUi(restored = true, signedIn = true, account = cached)
@@ -511,7 +520,6 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val account = CoreClient.io { signIn(cookie) }
-                AccountStore.save(cookie)
                 CoreClient.persistSession()
                 AccountStore.saveProfile(account)
                 state = AccountUi(

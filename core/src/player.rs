@@ -121,8 +121,16 @@ pub async fn resolve_audio(api: &Api, video_id: &str) -> Result<StreamInfo> {
         return resolve_audio_anonymous(api, video_id).await;
     }
     let signed = async {
-        let resp = player_signed(api, video_id, &VISIONOS).await.ok()?;
-        stream_from_response(&resp, &VISIONOS, Want::Play).ok()
+        // Try the account on each client: a signed-in request usually gets
+        // past the traffic check that stops the anonymous ones.
+        for client in [&VISIONOS, &IOS_PRODUCER, &ANDROID] {
+            if let Ok(resp) = player_signed(api, video_id, client).await {
+                if let Ok(stream) = stream_from_response(&resp, client, Want::Play) {
+                    return Some(stream);
+                }
+            }
+        }
+        None
     };
     let (signed, anonymous) = tokio::join!(signed, resolve_audio_anonymous(api, video_id));
     match (signed, anonymous) {
@@ -519,7 +527,10 @@ async fn player(
 /// check, because the anonymous clients are what normally play streams.
 async fn player_signed(api: &Api, video_id: &str, client: &Client) -> Result<Value> {
     let auth = api.player_session("https://www.youtube.com");
-    player_with(api, video_id, "", client, auth).await
+    // Keep a non-empty visitor ID even when the sign-in page did not give
+    // one: an empty ID makes YouTube ask for a sign-in check.
+    let fallback = api.visitor_data(false).await;
+    player_with(api, video_id, &fallback, client, auth).await
 }
 
 async fn player_with(
