@@ -242,7 +242,8 @@ data class SearchUi(
     val currentFilter: SearchFilter? = null
 )
 
-class SearchViewModel : ViewModel() {
+class SearchViewModel(app: Application) : AndroidViewModel(app) {
+    private val context = app.applicationContext
     var query by mutableStateOf("")
         private set
     var submittedQuery by mutableStateOf("")
@@ -261,10 +262,28 @@ class SearchViewModel : ViewModel() {
     private var suggestJob: Job? = null
     private var searchJob: Job? = null
 
+    init {
+        // Show the last search results again after the app starts.
+        SearchStore.load(context)?.let { saved ->
+            query = saved.query
+            submittedQuery = saved.submittedQuery
+            tab = SearchTab.values().getOrElse(saved.tabIndex) { SearchTab.ALL }
+            state = LoadState.Ready(saved.ui)
+        }
+    }
+
+    private fun saveState() {
+        val ui = (state as? LoadState.Ready)?.value ?: return
+        if (submittedQuery.isBlank()) return
+        SearchStore.save(context, query, submittedQuery, tab.ordinal, ui)
+    }
+
     fun onQueryChange(text: String) {
+        // The keyboard can send the same text again. Keep the shown results.
+        if (text == query) return
         query = text
         suggestJob?.cancel()
-        if (text.isBlank()) {
+        if (text.isBlank() || text.trim() == submittedQuery) {
             suggestions = null
             showSuggestions = false
             return
@@ -273,7 +292,7 @@ class SearchViewModel : ViewModel() {
             delay(250)
             try {
                 val result = CoreClient.io { suggestions(text) }
-                if (query == text) {
+                if (query == text && text.trim() != submittedQuery) {
                     suggestions = result
                     showSuggestions = true
                 }
@@ -303,6 +322,7 @@ class SearchViewModel : ViewModel() {
         showSuggestions = false
         submittedQuery = q
         tab = SearchTab.ALL
+        SearchStore.clear(context)
         loadTab()
     }
 
@@ -353,6 +373,7 @@ class SearchViewModel : ViewModel() {
             } catch (e: Exception) {
                 LoadState.Failed(e.message ?: "Search failed")
             }
+            if (state is LoadState.Ready) saveState()
         }
     }
 
@@ -373,6 +394,7 @@ class SearchViewModel : ViewModel() {
                         continuation = page.continuation
                     )
                 )
+                saveState()
             } catch (_: Exception) {
                 // Keep what is already shown.
             } finally {

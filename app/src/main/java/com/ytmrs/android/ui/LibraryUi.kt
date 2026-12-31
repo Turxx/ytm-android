@@ -397,6 +397,7 @@ fun LibSongRow(
     val artist = track.artists.joinToString(", ") { it.name }
     val duration = formatDuration(track.duration)
     var menuOpen by remember { mutableStateOf(false) }
+    val songMenu = rememberSongMenuState()
 
     Box(modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Row(
@@ -410,12 +411,7 @@ fun LibSongRow(
                         else -> Color.Transparent
                     }
                 )
-                .combinedClickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    onClick = onClick,
-                    onLongClick = onLongClick
-                )
+                .songLongPress(songMenu, interaction, null, onClick)
                 .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -442,8 +438,13 @@ fun LibSongRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                val album = track.album?.name.orEmpty()
                 Text(
-                    text = listOfNotNull(artist.takeIf { it.isNotBlank() }, duration).joinToString(" · "),
+                    text = listOfNotNull(
+                        artist.takeIf { it.isNotBlank() },
+                        album.takeIf { it.isNotBlank() },
+                        duration
+                    ).joinToString(" · "),
                     color = Color.White.copy(alpha = 0.70f),
                     fontSize = 13.sp,
                     maxLines = 1,
@@ -549,6 +550,13 @@ fun LibSongRow(
                         }
                     )
                 }
+                SongActionMenu(
+                    track = track,
+                    state = songMenu,
+                    onSelect = onLongClick,
+                    containerColor = if (glass) LocalLibraryColors.current.gradientBottom.copy(alpha = 0.97f)
+                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                )
             }
         }
     }

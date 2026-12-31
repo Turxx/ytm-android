@@ -6,6 +6,9 @@ import com.ytmrs.android.TrackJson
 import com.ytmrs.core.SearchFilter
 import com.ytmrs.core.Track
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -309,6 +312,9 @@ object SpotifyImport {
 /** Imported playlists saved as JSON in app storage. */
 object ImportedPlaylists {
     private const val FILE = "imported_playlists.json"
+    private val _revision = MutableStateFlow(0L)
+    /** Goes up on every change, so open Library pages reload the saved playlists. */
+    val revision: StateFlow<Long> = _revision.asStateFlow()
 
     fun load(context: Context): List<ImportedPlaylist> {
         val file = File(context.applicationContext.filesDir, FILE)
@@ -357,5 +363,6 @@ object ImportedPlaylists {
             })
         }
         runCatching { File(context.applicationContext.filesDir, FILE).writeText(arr.toString()) }
+        _revision.value = _revision.value + 1
     }
 }

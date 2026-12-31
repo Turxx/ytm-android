@@ -47,8 +47,11 @@ class LibraryCatalogViewModel(app: Application) : AndroidViewModel(app) {
             snapshotFlow { LocalLibrary.tracks }.collect { local.value = it }
         }
         viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) { ImportedPlaylists.load(context) }
-            imported.value = saved
+            // Reload saved playlists on start and after every add or remove.
+            ImportedPlaylists.revision.collect {
+                val saved = withContext(Dispatchers.IO) { ImportedPlaylists.load(context) }
+                imported.value = saved
+            }
         }
         viewModelScope.launch {
             downloads.collect { list ->

@@ -2,6 +2,7 @@ package com.ytmrs.android.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -226,34 +227,38 @@ fun JellyfinScreen(playback: PlaybackManager, onBack: () -> Unit) {
                     LazyColumn(Modifier.fillMaxSize()) {
                         itemsIndexed(songs, key = { _, t -> t.id }) { i, track ->
                             val glass = isGlassTheme()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = if (glass) 10.dp else 0.dp, vertical = 3.dp)
-                                    .then(if (glass) Modifier.glassRow(RoundedCornerShape(18.dp)) else Modifier)
-                                    .clickable { playback.play(songs, i, "Jellyfin") }
-                                    .padding(horizontal = if (glass) 10.dp else 16.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                ThumbImage(track.thumbs, Modifier.size(46.dp), minPx = 120)
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = track.title,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = track.artists.joinToString(", ") { it.name },
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                            val songMenu = rememberSongMenuState()
+                            Box(Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = if (glass) 10.dp else 0.dp, vertical = 3.dp)
+                                        .then(if (glass) Modifier.glassRow(RoundedCornerShape(18.dp)) else Modifier)
+                                        .songLongPress(songMenu) { playback.play(songs, i, "Jellyfin") }
+                                        .padding(horizontal = if (glass) 10.dp else 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ThumbImage(track.thumbs, Modifier.size(46.dp), minPx = 120)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = track.title,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = track.artists.joinToString(", ") { it.name },
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
+                                SongActionMenu(track = track, state = songMenu)
                             }
                         }
                     }

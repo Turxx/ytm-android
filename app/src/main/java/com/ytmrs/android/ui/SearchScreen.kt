@@ -204,13 +204,20 @@ private fun SuggestionsList(
                 )
             }
             items(suggestions.hits) { card ->
+                val songTarget = (card.target as? Target.Song)?.v1
+                val songMenu = rememberSongMenuState()
+                val onCardClick: () -> Unit = {
+                    vm.dismissSuggestions()
+                    onOpen(card.target)
+                }
+                Box(Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            vm.dismissSuggestions()
-                            onOpen(card.target)
-                        }
+                        .then(
+                            if (songTarget != null) Modifier.songLongPress(songMenu, onCardClick)
+                            else Modifier.clickable(onClick = onCardClick)
+                        )
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -240,6 +247,10 @@ private fun SuggestionsList(
                             )
                         }
                     }
+                }
+                if (songTarget != null) {
+                    SongActionMenu(track = songTarget, state = songMenu)
+                }
                 }
             }
         }
@@ -355,6 +366,8 @@ private fun SearchShelfHeader(title: String, onMore: () -> Unit) {
 
 @Composable
 private fun TopResultCard(card: Card, onOpen: (Target) -> Unit) {
+    val songTarget = (card.target as? Target.Song)?.v1
+    val songMenu = rememberSongMenuState()
     Column(
         Modifier
             .fillMaxWidth()
@@ -367,11 +380,15 @@ private fun TopResultCard(card: Card, onOpen: (Target) -> Unit) {
             letterSpacing = 1.sp
         )
         Spacer(Modifier.height(8.dp))
+        Box(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .clickable { onOpen(card.target) }
+                .then(
+                    if (songTarget != null) Modifier.songLongPress(songMenu) { onOpen(card.target) }
+                    else Modifier.clickable { onOpen(card.target) }
+                )
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -401,6 +418,10 @@ private fun TopResultCard(card: Card, onOpen: (Target) -> Unit) {
                     )
                 }
             }
+        }
+        if (songTarget != null) {
+            SongActionMenu(track = songTarget, state = songMenu)
+        }
         }
     }
 }

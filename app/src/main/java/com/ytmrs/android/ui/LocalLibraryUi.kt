@@ -387,13 +387,14 @@ private fun LocalSongs(
             ) { index, item ->
                 val track = tracks[index]
                 var menu by remember(item.key) { mutableStateOf(false) }
+                val songMenu = rememberSongMenuState()
                 val glass = isGlassTheme()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = if (glass) 10.dp else 0.dp, vertical = 3.dp)
                         .then(if (glass) Modifier.glassRow(RoundedCornerShape(18.dp)) else Modifier)
-                        .clickable { onPlay(tracks, index) }
+                        .songLongPress(songMenu) { onPlay(tracks, index) }
                         .padding(start = if (glass) 8.dp else 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -451,6 +452,7 @@ private fun LocalSongs(
                                 }
                             )
                         }
+                        SongActionMenu(track = track, state = songMenu)
                     }
                 }
             }

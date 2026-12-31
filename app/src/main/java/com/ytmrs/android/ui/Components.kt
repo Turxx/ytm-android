@@ -1,5 +1,6 @@
 package com.ytmrs.android.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +45,7 @@ import coil.compose.AsyncImage
 import com.ytmrs.core.Card
 import com.ytmrs.core.Shelf
 import com.ytmrs.core.ShelfKind
+import com.ytmrs.core.Target
 import com.ytmrs.core.Thumb
 import com.ytmrs.core.Track
 
@@ -179,6 +181,7 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackRow(
     track: Track,
@@ -189,11 +192,13 @@ fun TrackRow(
 ) {
     val useGlass = glassRow || isGlassTheme()
     val shape = RoundedCornerShape(18.dp)
+    val songMenu = rememberSongMenuState()
+    Box(modifier.fillMaxWidth()) {
     Row(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .then(if (useGlass) Modifier.glassRow(shape) else Modifier)
-            .clickable(onClick = onClick)
+            .songLongPress(songMenu, onClick)
             .padding(
                 start = if (useGlass) 10.dp else 16.dp,
                 end = if (useGlass) 12.dp else 16.dp,
@@ -262,6 +267,8 @@ fun TrackRow(
             )
         }
     }
+    SongActionMenu(track = track, state = songMenu)
+    }
 }
 
 @Composable
@@ -273,10 +280,16 @@ fun CardItem(
 ) {
     val glass = glassCard && isGlassTheme()
     val shape = RoundedCornerShape(20.dp)
+    val songTarget = (card.target as? Target.Song)?.v1
+    val songMenu = rememberSongMenuState()
+    Box(modifier) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .then(if (glass) Modifier.glassRow(shape, strong = true) else Modifier)
-            .clickable(onClick = onClick)
+            .then(
+                if (songTarget != null) Modifier.songLongPress(songMenu, onClick)
+                else Modifier.clickable(onClick = onClick)
+            )
             .padding(if (glass) 8.dp else 0.dp)
     ) {
         ThumbImage(
@@ -307,6 +320,10 @@ fun CardItem(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+    if (songTarget != null) {
+        SongActionMenu(track = songTarget, state = songMenu)
+    }
     }
 }
 
@@ -343,11 +360,13 @@ fun BigSongCard(
 ) {
     val glass = isGlassTheme()
     val shape = RoundedCornerShape(20.dp)
+    val songMenu = rememberSongMenuState()
+    Box(modifier.width(176.dp)) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .width(176.dp)
             .then(if (glass) Modifier.glassRow(shape, strong = true) else Modifier)
-            .clickable(onClick = onClick)
+            .songLongPress(songMenu, onClick)
             .padding(if (glass) 8.dp else 0.dp)
     ) {
         ThumbImage(
@@ -380,6 +399,8 @@ fun BigSongCard(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+    SongActionMenu(track = track, state = songMenu)
     }
 }
 

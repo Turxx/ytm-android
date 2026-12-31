@@ -3,6 +3,7 @@ package com.ytmrs.android.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -574,6 +575,7 @@ fun MediaResultRow(
 }
 
 /** Plain song row for the artist Top songs list. No card, border or glass. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ArtistSongRow(
     track: Track,
@@ -584,11 +586,12 @@ fun ArtistSongRow(
 ) {
     val context = LocalContext.current
     val accent = LocalAlbumColors.current.accent
+    val songMenu = rememberSongMenuState()
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(64.dp)
-            .clickable(onClick = onClick)
+            .songLongPress(songMenu, onClick)
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -624,9 +627,11 @@ fun ArtistSongRow(
         }
         TrackOptionsMenu(track)
     }
+    SongActionMenu(track = track, state = songMenu, containerColor = if (isGlassTheme()) LocalAlbumColors.current.gradientBottom.copy(alpha = 0.96f) else null)
 }
 
 /** Numbered album or playlist track row. No thumbnail, card or glass. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AlbumTrackRow(
     track: Track,
@@ -639,11 +644,12 @@ fun AlbumTrackRow(
     modifier: Modifier = Modifier
 ) {
     val accent = LocalAlbumColors.current.accent
+    val songMenu = rememberSongMenuState()
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(60.dp)
-            .clickable(onClick = onClick)
+            .songLongPress(songMenu, onClick)
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -691,6 +697,7 @@ fun AlbumTrackRow(
             )
         }
     }
+    SongActionMenu(track = track, state = songMenu, containerColor = if (isGlassTheme()) LocalAlbumColors.current.gradientBottom.copy(alpha = 0.96f) else null)
 }
 
 private fun featuredArtists(track: Track, primaryArtist: String?): String {

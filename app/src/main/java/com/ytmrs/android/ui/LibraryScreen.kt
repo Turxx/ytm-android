@@ -396,38 +396,65 @@ fun LibraryScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = libraryBottomPadding()),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = libraryBottomPadding()),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item(key = "card-local") {
-                            SourceCard(
-                                title = "On this phone",
-                                subtitle = "$localCount songs",
-                                icon = Icons.Rounded.PhoneAndroid,
-                                thumbs = remember(catalog) { coverThumbs(catalog.localSongTracks) },
-                                onClick = { onOpenSource(LibSource.LOCAL) }
-                            )
+                            Box(Modifier.padding(horizontal = 20.dp)) {
+                                SourceCard(
+                                    title = "On this phone",
+                                    subtitle = "$localCount songs",
+                                    icon = Icons.Rounded.PhoneAndroid,
+                                    thumbs = remember(catalog) { coverThumbs(catalog.localSongTracks) },
+                                    onClick = { onOpenSource(LibSource.LOCAL) }
+                                )
+                            }
                         }
                         item(key = "card-ytm") {
-                            SourceCard(
-                                title = "YouTube Music",
-                                subtitle = ytmCardSubtitle,
-                                icon = Icons.Rounded.LibraryMusic,
-                                thumbs = ytmCollage,
-                                onClick = {
-                                    if (account.signedIn && ytmState is LoadState.Failed) libraryVm.retry()
-                                    onOpenSource(LibSource.YOUTUBE)
-                                }
-                            )
+                            Box(Modifier.padding(horizontal = 20.dp)) {
+                                SourceCard(
+                                    title = "YouTube Music",
+                                    subtitle = ytmCardSubtitle,
+                                    icon = Icons.Rounded.LibraryMusic,
+                                    thumbs = ytmCollage,
+                                    onClick = {
+                                        if (account.signedIn && ytmState is LoadState.Failed) libraryVm.retry()
+                                        onOpenSource(LibSource.YOUTUBE)
+                                    }
+                                )
+                            }
                         }
                         item(key = "card-downloaded") {
-                            SourceCard(
-                                title = "Downloaded",
-                                subtitle = "$downloadedCount songs",
-                                icon = Icons.Default.DownloadDone,
-                                thumbs = remember(catalog) { coverThumbs(catalog.downloadTracks) },
-                                onClick = { onOpenSource(LibSource.DOWNLOADED) }
-                            )
+                            Box(Modifier.padding(horizontal = 20.dp)) {
+                                SourceCard(
+                                    title = "Downloaded",
+                                    subtitle = "$downloadedCount songs",
+                                    icon = Icons.Default.DownloadDone,
+                                    thumbs = remember(catalog) { coverThumbs(catalog.downloadTracks) },
+                                    onClick = { onOpenSource(LibSource.DOWNLOADED) }
+                                )
+                            }
+                        }
+                        if (importedAll.isNotEmpty()) {
+                            item(key = "saved-playlists-header") {
+                                Text(
+                                    text = "Your playlists",
+                                    modifier = Modifier.padding(horizontal = 20.dp),
+                                    color = Color.White.copy(alpha = 0.75f),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 1.sp
+                                )
+                            }
+                            items(importedAll, key = { "saved-${it.key}" }) { entry ->
+                                LibPlaylistCard(
+                                    entry = entry,
+                                    onOpenTarget = onOpen,
+                                    onOpenPlaylist = onOpenPlaylist,
+                                    onPlay = onPlay,
+                                    onRemoved = catalogVm::refresh
+                                )
+                            }
                         }
                     }
                 }

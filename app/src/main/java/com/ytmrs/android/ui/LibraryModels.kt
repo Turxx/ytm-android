@@ -141,7 +141,20 @@ internal fun importedEntriesFor(
     val localIds = catalog.local.map { "local:" + it.key }.toSet()
     val downloaded = catalog.downloadedIds
     return catalog.imported.mapNotNull { p ->
-        if (p.tracks.isEmpty()) return@mapNotNull null
+        if (p.tracks.isEmpty()) {
+            // A new empty playlist still shows with the saved playlists.
+            if (source != LibSource.YOUTUBE) return@mapNotNull null
+            return@mapNotNull LibPlaylistEntry(
+                key = "imported:${p.createdAt}",
+                title = p.name,
+                subtitle = "0 songs",
+                thumbs = emptyList(),
+                tracks = emptyList(),
+                totalCount = 0,
+                ref = LibraryPlaylistRef("imported", p.createdAt.toString(), p.name),
+                importedCreatedAt = p.createdAt
+            )
+        }
         val matching = when (source) {
             LibSource.LOCAL -> p.tracks.filter { it.id in localIds }
             LibSource.DOWNLOADED -> p.tracks.filter { it.id.removePrefix(DownloadedTrack.PREFIX) in downloaded }

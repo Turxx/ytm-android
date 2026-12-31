@@ -279,12 +279,14 @@ private fun DownloadRow(
     onRemove: () -> Unit
 ) {
     val glass = isGlassTheme()
+    val songMenu = rememberSongMenuState()
+    Box(Modifier.fillMaxWidth()) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = if (glass) 10.dp else 0.dp, vertical = 3.dp)
             .then(if (glass) Modifier.glassRow(RoundedCornerShape(18.dp)) else Modifier)
-            .clickable(onClick = onClick)
+            .songLongPress(songMenu, onClick)
             .padding(start = if (glass) 10.dp else 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -316,5 +318,7 @@ private fun DownloadRow(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+    SongActionMenu(track = track, state = songMenu)
     }
 }
