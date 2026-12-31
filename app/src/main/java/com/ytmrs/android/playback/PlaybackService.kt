@@ -36,6 +36,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -52,6 +54,7 @@ class PlaybackService : MediaSessionService() {
     private var artworkUrl: String? = null
     private var artworkBitmap: Bitmap? = null
     private var artworkJob: Job? = null
+    private var progressJob: Job? = null
 
     /** Shows the lyrics screen on the lock screen when the screen turns off. */
     private val screenOffReceiver = object : BroadcastReceiver() {
@@ -125,6 +128,16 @@ class PlaybackService : MediaSessionService() {
             screenOffRegistered = true
         }
         refreshNotification()
+        // Keep the notification progress bar in step with the song position.
+        progressJob = scope.launch {
+            while (isActive) {
+                delay(500)
+                val current = manager ?: continue
+                if (current.state.playing || current.state.buffering) {
+                    refreshNotification(updateWidget = false)
+                }
+            }
+        }
     }
 
     /** Media3 calls this on state changes; we build our own notification. */
@@ -203,6 +216,8 @@ class PlaybackService : MediaSessionService() {
         playerListener?.let { manager?.player?.removeListener(it) }
         playerListener = null
         artworkJob?.cancel()
+        progressJob?.cancel()
+        progressJob = null
         scope.cancel()
         session?.release()
         session = null
@@ -229,7 +244,7 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun refreshNotification() {
+    private fun refreshNotification(updateWidget: Boolean = true) {
         val playback = manager ?: return
         val state = playback.state
         val track = state.current
@@ -245,7 +260,7 @@ class PlaybackService : MediaSessionService() {
                 @Suppress("DEPRECATION")
                 stopForeground(true)
             }
-            NowPlayingWidget.updateAll(this)
+            if (updateWidget) NowPlayingWidget.updateAll(this)
             return
         }
         val artwork = track.thumbs
@@ -267,7 +282,7 @@ class PlaybackService : MediaSessionService() {
                 // Notification permission was not granted.
             }
         }
-        NowPlayingWidget.updateAll(this)
+        if (updateWidget) NowPlayingWidget.updateAll(this)
     }
 
     private fun loadArtwork(url: String?) {
@@ -332,6 +347,14 @@ class PlaybackService : MediaSessionService() {
             .setOngoing(playing)
             .setSilent(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        val durationMs = playback.state.durationMs
+        if (durationMs > 0L) {
+            val total = durationMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val at = playback.state.positionMs.coerceIn(0L, durationMs)
+                .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            builder.setProgress(total, at, false)
+        }
+        builder
             .addAction(android.R.drawable.ic_media_previous, "Previous", action(1, ACTION_PREVIOUS))
             .addAction(
                 if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,

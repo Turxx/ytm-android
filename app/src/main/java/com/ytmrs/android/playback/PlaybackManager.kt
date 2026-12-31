@@ -665,6 +665,17 @@ class PlaybackManager private constructor(app: Context) {
         override fun seekToPreviousMediaItem() = skipPrevious()
         override fun seekToPrevious() = skipPrevious()
 
+        // The lock screen and the notification read the song length from here.
+        override fun getMediaMetadata(): MediaMetadata {
+            val meta = super.getMediaMetadata()
+            val d = duration
+            return if (d != C.TIME_UNSET && d > 0L && meta.durationMs != d) {
+                meta.buildUpon().setDurationMs(d).build()
+            } else {
+                meta
+            }
+        }
+
         override fun getAvailableCommands(): Player.Commands {
             return super.getAvailableCommands().buildUpon()
                 .add(Player.COMMAND_PLAY_PAUSE)
@@ -820,6 +831,7 @@ class PlaybackManager private constructor(app: Context) {
                     .setTitle(track.title)
                     .setArtist(track.artists.joinToString(", ") { it.name })
                     .setArtworkUri(artwork?.let(Uri::parse))
+                    .setDurationMs(durationMs)
                     .build()
             )
             .build()
@@ -900,6 +912,7 @@ class PlaybackManager private constructor(app: Context) {
                     .setTitle(track.title)
                     .setArtist(track.artists.joinToString(", ") { it.name })
                     .setArtworkUri(entry.art?.let { Uri.fromFile(File(it)) })
+                    .setDurationMs(durationMs)
                     .build()
             )
             .build()
@@ -1164,6 +1177,7 @@ class PlaybackManager private constructor(app: Context) {
             .setTitle(track.title)
             .setArtist(track.artists.joinToString(", ") { it.name })
             .setArtworkUri(artwork?.let(Uri::parse))
+            .setDurationMs((track.duration?.toLong() ?: 0L) * 1000)
             .build()
         val http = ChunkedHttpDataSource.Factory(video.userAgent)
         val videoItem = MediaItem.Builder()
@@ -1238,6 +1252,7 @@ class PlaybackManager private constructor(app: Context) {
             .setTitle(track.title)
             .setArtist(track.artists.joinToString(", ") { it.name })
             .setArtworkUri(artwork?.let(Uri::parse))
+            .setDurationMs((track.duration?.toLong() ?: 0L) * 1000)
             .build()
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent(hls.userAgent)
@@ -1313,6 +1328,7 @@ class PlaybackManager private constructor(app: Context) {
                     .setTitle(track.title)
                     .setArtist(track.artists.joinToString(", ") { it.name })
                     .setArtworkUri(track.thumbs.firstOrNull()?.url?.let(Uri::parse))
+                    .setDurationMs(durationMs)
                     .build()
             )
             .build()
@@ -1373,6 +1389,7 @@ class PlaybackManager private constructor(app: Context) {
                     .setTitle(track.title)
                     .setArtist(track.artists.joinToString(", ") { it.name })
                     .setArtworkUri(artwork?.let(Uri::parse))
+                    .setDurationMs((track.duration?.toLong() ?: 0L) * 1000)
                     .build()
             )
             .build()
@@ -1430,6 +1447,7 @@ class PlaybackManager private constructor(app: Context) {
                     .setTitle(track.title)
                     .setArtist(track.artists.joinToString(", ") { it.name })
                     .setArtworkUri(artwork?.let(Uri::parse))
+                    .setDurationMs((track.duration?.toLong() ?: 0L) * 1000)
                     .build()
             )
             .build()

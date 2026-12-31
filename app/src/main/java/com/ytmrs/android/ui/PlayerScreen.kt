@@ -7,6 +7,7 @@ import android.widget.Toast
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.view.OrientationEventListener
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -84,6 +85,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -139,6 +141,8 @@ import com.ytmrs.android.playback.VideoQuality
 import com.ytmrs.core.Rating
 import com.ytmrs.core.Track
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -206,6 +210,23 @@ fun NowPlayingScreen(
     var portraitHold by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
+    val window = activity?.window
+    val originalBrightness = remember {
+        window?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    }
+    DisposableEffect(window) {
+        onDispose { restoreScreenBrightness(window, originalBrightness) }
+    }
+    var gestureIndicator by remember { mutableStateOf<PlayerGestureIndicator?>(null) }
+    var gestureIndicatorJob by remember { mutableStateOf<Job?>(null) }
+    fun showGestureIndicator(next: PlayerGestureIndicator) {
+        gestureIndicator = next
+        gestureIndicatorJob?.cancel()
+        gestureIndicatorJob = scope.launch {
+            delay(900)
+            gestureIndicator = null
+        }
+    }
 
     val dlId = track.id.removePrefix(DownloadedTrack.PREFIX)
     val downloaded = downloads.any { it.videoId == dlId }
@@ -475,6 +496,73 @@ fun NowPlayingScreen(
             )
         )
 
+        // Swipe up or down: left half changes brightness, right half changes volume.
+        // It sits under the controls, so buttons and the seek bar keep working.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(window) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val start = down.position
+                        val heightPx = size.height.toFloat().coerceAtLeast(1f)
+                        var mode = 0 // 0 = undecided, 1 = vertical swipe, 2 = ignore
+                        var base = 0f
+                        var brightnessSide = true
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+                            if (pressed.size > 1) {
+                                if (mode == 0) mode = 2
+                                continue
+                            }
+                            val change = pressed[0]
+                            if (mode == 0) {
+                                val dx = change.position.x - start.x
+                                val dy = change.position.y - start.y
+                                if (kotlin.math.abs(dy) > touchSlop &&
+                                    kotlin.math.abs(dy) > kotlin.math.abs(dx)
+                                ) {
+                                    mode = 1
+                                    brightnessSide = start.x < size.width * 0.5f
+                                    base = if (brightnessSide) {
+                                        currentScreenBrightness(context, window)
+                                    } else {
+                                        currentMediaVolumeFraction(context)
+                                    }
+                                } else if (kotlin.math.abs(dx) > touchSlop) {
+                                    mode = 2
+                                }
+                            }
+                            if (mode == 1) {
+                                val totalDy = change.position.y - start.y
+                                val fraction = (base - totalDy / (heightPx * 0.65f)).coerceIn(0f, 1f)
+                                if (brightnessSide) {
+                                    val value = setScreenBrightness(window, fraction)
+                                    showGestureIndicator(
+                                        PlayerGestureIndicator(
+                                            "Brightness ${(value * 100).roundToInt()}%",
+                                            value
+                                        )
+                                    )
+                                } else {
+                                    val value = setMediaVolumeFraction(context, fraction)
+                                    showGestureIndicator(
+                                        PlayerGestureIndicator(
+                                            "Volume ${(value * 100).roundToInt()}%",
+                                            value
+                                        )
+                                    )
+                                }
+                            }
+                            if (mode == 1) change.consume()
+                        }
+                    }
+                }
+        )
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -565,6 +653,14 @@ fun NowPlayingScreen(
                 deviceName = deviceName
             )
         }
+
+        PlayerGestureIndicatorBadge(
+            indicator = gestureIndicator,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .systemBarsPadding()
+                .padding(top = 72.dp)
+        )
     }
 
     if (fullscreen) {
@@ -1307,6 +1403,7 @@ private fun PlayerBottomBlock(
 private fun PlayerProgress(playback: PlaybackManager) {
     val state = playback.state
     val duration = state.durationMs.coerceAtLeast(0L)
+    val durationNow by rememberUpdatedState(duration)
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     val fraction = if (dragging) dragFraction
@@ -1321,31 +1418,38 @@ private fun PlayerProgress(playback: PlaybackManager) {
         label = "seekThick"
     )
 
-    Column(Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            // The whole progress block takes the touch, so it is easy to grab.
+            .pointerInput(playback) {
+                val width = size.width.coerceAtLeast(1)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    dragging = true
+                    dragFraction = (down.position.x / width).coerceIn(0f, 1f)
+                    down.consume()
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            dragFraction = (change.position.x / width).coerceIn(0f, 1f)
+                            change.consume()
+                            if (!change.pressed) break
+                        }
+                    } finally {
+                        val total = durationNow
+                        if (total > 0L) playback.seekTo((dragFraction * total).toLong())
+                        dragging = false
+                    }
+                }
+            }
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(34.dp)
-                .onGloballyPositioned { coords -> PandaTimelineState.bounds = coords.boundsInRoot() }
-                .pointerInput(duration) {
-                    fun seekToX(x: Float) {
-                        dragFraction = (x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    }
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        dragging = true
-                        seekToX(down.position.x)
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            seekToX(change.position.x)
-                            change.consume()
-                            if (!change.pressed) break
-                        }
-                        if (duration > 0) playback.seekTo((dragFraction * duration).toLong())
-                        dragging = false
-                    }
-                },
+                .onGloballyPositioned { coords -> PandaTimelineState.bounds = coords.boundsInRoot() },
             contentAlignment = Alignment.CenterStart
         ) {
             Canvas(Modifier.fillMaxWidth().height(barHeight)) {

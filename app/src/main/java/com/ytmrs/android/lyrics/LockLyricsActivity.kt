@@ -13,8 +13,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,29 +35,40 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,8 +76,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ytmrs.android.playback.PlaybackManager
 import com.ytmrs.android.ui.LyricsBackdropBackground
+import com.ytmrs.android.ui.PlayerGestureIndicator
+import com.ytmrs.android.ui.PlayerGestureIndicatorBadge
 import com.ytmrs.android.ui.YtmTheme
+import com.ytmrs.android.ui.currentMediaVolumeFraction
+import com.ytmrs.android.ui.currentScreenBrightness
+import com.ytmrs.android.ui.findActivity
 import com.ytmrs.android.ui.formatMs
+import com.ytmrs.android.ui.restoreScreenBrightness
+import com.ytmrs.android.ui.setMediaVolumeFraction
+import com.ytmrs.android.ui.setScreenBrightness
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Full-screen lyrics for the lock screen. Shows karaoke lyrics that follow
@@ -132,6 +159,39 @@ private fun LockLyricsScreen(playback: PlaybackManager, fromLock: Boolean, onClo
     val lockBackground by LyricsCoordinator.lockBackground.collectAsState()
     var showSources by remember { mutableStateOf(false) }
     val backdrop = if (fromLock) lockBackground else fullBackground
+    val context = LocalContext.current
+    val window = context.findActivity()?.window
+    val scope = rememberCoroutineScope()
+    val originalBrightness = remember {
+        window?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    }
+    DisposableEffect(window) {
+        onDispose { restoreScreenBrightness(window, originalBrightness) }
+    }
+    var indicator by remember { mutableStateOf<PlayerGestureIndicator?>(null) }
+    var indicatorJob by remember { mutableStateOf<Job?>(null) }
+    fun showIndicator(next: PlayerGestureIndicator) {
+        indicator = next
+        indicatorJob?.cancel()
+        indicatorJob = scope.launch {
+            delay(900)
+            indicator = null
+        }
+    }
+    val seekBy: (Long) -> Unit = { delta ->
+        val current = if (playback.player.mediaItemCount > 0) {
+            playback.player.currentPosition.coerceAtLeast(0L)
+        } else {
+            state.positionMs.coerceAtLeast(0L)
+        }
+        val duration = state.durationMs
+        val target = if (duration > 0L) {
+            (current + delta).coerceIn(0L, duration)
+        } else {
+            (current + delta).coerceAtLeast(0L)
+        }
+        playback.seekTo(target)
+    }
 
     val uiState = when {
         track == null || status == LyricsStatus.IDLE -> LyricsUiState.EMPTY
@@ -155,6 +215,69 @@ private fun LockLyricsScreen(playback: PlaybackManager, fromLock: Boolean, onClo
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF08080C))
+            // Swipe up or down anywhere: left half brightness, right half volume.
+            // A tap is not consumed, so lyric line taps and buttons still work.
+            .pointerInput(window) {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(
+                        requireUnconsumed = false,
+                        pass = PointerEventPass.Initial
+                    )
+                    val start = down.position
+                    val heightPx = size.height.toFloat().coerceAtLeast(1f)
+                    var mode = 0 // 0 = undecided, 1 = vertical swipe, 2 = ignore
+                    var base = 0f
+                    var brightnessSide = true
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) break
+                        if (pressed.size > 1) {
+                            if (mode == 0) mode = 2
+                            continue
+                        }
+                        val change = pressed[0]
+                        if (mode == 0) {
+                            val dx = change.position.x - start.x
+                            val dy = change.position.y - start.y
+                            if (abs(dy) > touchSlop && abs(dy) > abs(dx)) {
+                                mode = 1
+                                brightnessSide = start.x < size.width * 0.5f
+                                base = if (brightnessSide) {
+                                    currentScreenBrightness(context, window)
+                                } else {
+                                    currentMediaVolumeFraction(context)
+                                }
+                            } else if (abs(dx) > touchSlop) {
+                                mode = 2
+                            }
+                        }
+                        if (mode == 1) {
+                            val totalDy = change.position.y - start.y
+                            val fraction = (base - totalDy / (heightPx * 0.65f)).coerceIn(0f, 1f)
+                            if (brightnessSide) {
+                                val value = setScreenBrightness(window, fraction)
+                                showIndicator(
+                                    PlayerGestureIndicator(
+                                        "Brightness ${(value * 100).roundToInt()}%",
+                                        value
+                                    )
+                                )
+                            } else {
+                                val value = setMediaVolumeFraction(context, fraction)
+                                showIndicator(
+                                    PlayerGestureIndicator(
+                                        "Volume ${(value * 100).roundToInt()}%",
+                                        value
+                                    )
+                                )
+                            }
+                            change.consume()
+                        }
+                    }
+                }
+            }
     ) {
         LyricsBackdropBackground(
             backdrop = backdrop,
@@ -268,32 +391,8 @@ private fun LockLyricsScreen(playback: PlaybackManager, fromLock: Boolean, onClo
 
             // Playback progress and controls.
             if (track != null) {
-                val duration = state.durationMs.coerceAtLeast(1L)
-                val progress = (state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
                 Column(Modifier.padding(bottom = 12.dp)) {
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(MaterialTheme.shapes.small),
-                        color = Color.White,
-                        trackColor = Color.White.copy(alpha = 0.18f)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Row(Modifier.fillMaxWidth()) {
-                        Text(
-                            text = formatMs(state.positionMs),
-                            modifier = Modifier.weight(1f),
-                            color = Color.White.copy(alpha = 0.55f),
-                            fontSize = 11.sp
-                        )
-                        Text(
-                            text = formatMs(state.durationMs),
-                            color = Color.White.copy(alpha = 0.55f),
-                            fontSize = 11.sp
-                        )
-                    }
+                    LyricsSeekBar(playback = playback)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -301,6 +400,14 @@ private fun LockLyricsScreen(playback: PlaybackManager, fromLock: Boolean, onClo
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        IconButton(onClick = { seekBy(-10_000L) }) {
+                            Icon(
+                                Icons.Rounded.Replay10,
+                                contentDescription = "Back 10 seconds",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
                         IconButton(onClick = { playback.skipPrevious() }) {
                             Icon(
                                 Icons.Rounded.SkipPrevious,
@@ -325,10 +432,26 @@ private fun LockLyricsScreen(playback: PlaybackManager, fromLock: Boolean, onClo
                                 modifier = Modifier.size(30.dp)
                             )
                         }
+                        IconButton(onClick = { seekBy(10_000L) }) {
+                            Icon(
+                                Icons.Rounded.Forward10,
+                                contentDescription = "Forward 10 seconds",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
                     }
                 }
             }
         }
+
+        PlayerGestureIndicatorBadge(
+            indicator = indicator,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .systemBarsPadding()
+                .padding(top = 64.dp)
+        )
     }
 
     if (showSources) {
@@ -382,6 +505,84 @@ private fun LockLyricsScreen(playback: PlaybackManager, fromLock: Boolean, onClo
                 TextButton(onClick = { showSources = false }) { Text("Close") }
             }
         )
+    }
+}
+
+@Composable
+private fun LyricsSeekBar(playback: PlaybackManager, modifier: Modifier = Modifier) {
+    val state = playback.state
+    val duration = state.durationMs.coerceAtLeast(0L)
+    val durationNow by rememberUpdatedState(duration)
+    var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    val fraction = if (dragging) dragFraction
+    else if (duration > 0L) (state.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    val shown = if (dragging) (dragFraction * duration).toLong() else state.positionMs.coerceAtLeast(0L)
+    Column(modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(30.dp)
+                .pointerInput(playback) {
+                    val width = size.width.coerceAtLeast(1)
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        dragging = true
+                        dragFraction = (down.position.x / width).coerceIn(0f, 1f)
+                        down.consume()
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                dragFraction = (change.position.x / width).coerceIn(0f, 1f)
+                                change.consume()
+                                if (!change.pressed) break
+                            }
+                        } finally {
+                            val total = durationNow
+                            if (total > 0L) playback.seekTo((dragFraction * total).toLong())
+                            dragging = false
+                        }
+                    }
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Canvas(Modifier.fillMaxWidth().height(if (dragging) 6.dp else 3.dp)) {
+                val r = size.height / 2f
+                val cy = size.height / 2f
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.22f),
+                    cornerRadius = CornerRadius(r, r)
+                )
+                val w = size.width * fraction
+                if (w > 0f) {
+                    drawRoundRect(
+                        color = Color.White,
+                        size = Size(w, size.height),
+                        cornerRadius = CornerRadius(r, r)
+                    )
+                }
+                drawCircle(
+                    color = Color.White,
+                    radius = if (dragging) 8.dp.toPx() else 5.dp.toPx(),
+                    center = Offset(w.coerceIn(0f, size.width), cy)
+                )
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Text(
+                text = formatMs(shown),
+                modifier = Modifier.weight(1f),
+                color = Color.White.copy(alpha = 0.55f),
+                fontSize = 11.sp
+            )
+            Text(
+                text = formatMs(duration),
+                color = Color.White.copy(alpha = 0.55f),
+                fontSize = 11.sp
+            )
+        }
     }
 }
 
