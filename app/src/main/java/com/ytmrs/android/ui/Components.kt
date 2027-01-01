@@ -188,9 +188,10 @@ fun TrackRow(
     index: Int? = null,
     onClick: () -> Unit,
     glassRow: Boolean = false,
+    flat: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val useGlass = glassRow || isGlassTheme()
+    val useGlass = (glassRow || isGlassTheme()) && !flat
     val shape = RoundedCornerShape(18.dp)
     val songMenu = rememberSongMenuState()
     Box(modifier.fillMaxWidth()) {
@@ -200,14 +201,14 @@ fun TrackRow(
             .then(if (useGlass) Modifier.glassRow(shape) else Modifier)
             .songLongPress(songMenu, onClick)
             .padding(
-                start = if (useGlass) 10.dp else 16.dp,
-                end = if (useGlass) 12.dp else 16.dp,
-                top = if (useGlass) 8.dp else 6.dp,
-                bottom = if (useGlass) 8.dp else 6.dp
+                start = if (flat) 20.dp else if (useGlass) 10.dp else 16.dp,
+                end = if (flat) 20.dp else if (useGlass) 12.dp else 16.dp,
+                top = if (flat) 8.dp else if (useGlass) 8.dp else 6.dp,
+                bottom = if (flat) 8.dp else if (useGlass) 8.dp else 6.dp
             ),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (index != null) {
+        if (index != null && !flat) {
             Text(
                 text = index.toString(),
                 modifier = Modifier.width(24.dp),
@@ -215,7 +216,7 @@ fun TrackRow(
                 fontSize = 13.sp
             )
         }
-        ThumbImage(track.thumbs, Modifier.size(48.dp), minPx = 120)
+        ThumbImage(track.thumbs, Modifier.size(if (flat) 52.dp else 48.dp), minPx = 120)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -223,7 +224,7 @@ fun TrackRow(
                     text = track.title,
                     modifier = Modifier.weight(1f, fill = false),
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 15.sp,
+                    fontSize = if (flat) 16.sp else 15.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

@@ -183,9 +183,24 @@ fun YtmAppTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val playback = remember { PlaybackManager.get(context) }
     val track = playback.state.current
-    // Same theme as the official release: fixed dark theme. The Now Playing
-    // screen builds its own artwork gradient.
-    YtmTheme {
+    val style by ThemePrefs.styleFlow(context).collectAsState(initial = AppThemeStyle.CLASSIC)
+    val matchColors by ThemePrefs.matchColorsFlow(context).collectAsState(initial = true)
+    val reduceTransparency by ThemePrefs.reduceTransparencyFlow(context).collectAsState(initial = false)
+    val themeColor by ThemePrefs.themeColorFlow(context).collectAsState(initial = null)
+    // Classic keeps the official look: fixed dark red theme, no album or
+    // manual colour. Colours from art and the theme picker are Glass only.
+    val glass = style == AppThemeStyle.GLASS
+    val customColors = glass && themeColor != null
+    val trackColors = rememberAlbumColors(track, glass && matchColors && !customColors, style)
+    val fixedColors = remember(themeColor, style) {
+        if (glass) themeColor?.let { themeColorsFor(Color(it), style) } else null
+    }
+    YtmTheme(
+        style = style,
+        albumColors = if (glass) (if (customColors) fixedColors else trackColors) else null,
+        reduceTransparency = glass && reduceTransparency,
+        customColors = customColors
+    ) {
         CompositionLocalProvider(LocalCurrentTrack provides track, content = content)
     }
 }

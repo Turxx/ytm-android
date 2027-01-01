@@ -488,42 +488,32 @@ fun AppRoot() {
             }
         }
         }
-        // Glass: floating mini player and nav capsule draw over the scrolling content.
+        // Glass: Spotify-style bottom nav on the screen edge, with the mini player floating above it.
         if (isGlassRoot) {
-            // Scrim: list content fades out before it reaches the bottom bars.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(230.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.Transparent,
-                                MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
-                                MaterialTheme.colorScheme.background,
-                                MaterialTheme.colorScheme.background
-                            )
-                        )
-                    )
-            )
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (playbackState.current != null) {
-                    Box(Modifier.fillMaxWidth().onSizeChanged { miniPlayerHeightPx = it.height }) {
-                        MiniPlayer(playback, onExpand = { nowPlaying = true })
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (onTabRoot) Modifier else Modifier.navigationBarsPadding())
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Box(Modifier.fillMaxWidth().onSizeChanged { miniPlayerHeightPx = it.height }) {
+                            MiniPlayer(playback, onExpand = { nowPlaying = true })
+                        }
                     }
                 }
                 if (onTabRoot) {
-                    Box(Modifier.fillMaxWidth().onSizeChanged { navBarHeightPx = it.height }) {
-                        GlassNavBar(current = current, onSelect = goToTab)
-                    }
+                    GlassNavBar(
+                        current = current,
+                        onSelect = goToTab,
+                        onRecognize = { showRecognize = true },
+                        modifier = Modifier.onSizeChanged { navBarHeightPx = it.height }
+                    )
                 }
             }
         }
@@ -673,36 +663,43 @@ fun AppRoot() {
 private val NavSelected = Color.White
 private val NavUnselected = Color(0xFFB3B3B3)
 
-/** Spotify-style bottom bar: thick solid bar, five tabs with icon over label. */
+/** Spotify-style bottom bar: five tabs with icon over label over a bottom gradient. */
 @Composable
 private fun SpotifyNavBar(current: Screen, onSelect: (Screen) -> Unit, onRecognize: () -> Unit) {
+    val background = MaterialTheme.colorScheme.background
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF0A0A0A))
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.45f to background.copy(alpha = 0.86f),
+                    1f to background
+                )
+            )
             .navigationBarsPadding()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(86.dp)
+                .height(64.dp)
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             SpotifyNavItem("Home", current == Screen.Home, { onSelect(Screen.Home) }) { tint ->
-                SpotifyHomeIcon(modifier = Modifier.size(26.dp), tint = tint)
+                SpotifyHomeIcon(modifier = Modifier.size(24.dp), tint = tint)
             }
             SpotifyNavItem("Search", current == Screen.Search, { onSelect(Screen.Search) }) { tint ->
-                Icon(Icons.Default.Search, contentDescription = "Search", tint = tint, modifier = Modifier.size(27.dp))
+                Icon(Icons.Default.Search, contentDescription = "Search", tint = tint, modifier = Modifier.size(24.dp))
             }
             SpotifyNavItem("Your Library", current == Screen.Library, { onSelect(Screen.Library) }) { tint ->
-                SpotifyLibraryIcon(modifier = Modifier.size(27.dp), tint = tint)
+                SpotifyLibraryIcon(modifier = Modifier.size(25.dp), tint = tint)
             }
             SpotifyNavItem("Settings", current == Screen.Settings, { onSelect(Screen.Settings) }) { tint ->
-                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = tint, modifier = Modifier.size(26.dp))
+                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = tint, modifier = Modifier.size(24.dp))
             }
             SpotifyNavItem("Recognize", false, onRecognize) { tint ->
-                Icon(Icons.Rounded.Mic, contentDescription = "Recognize song", tint = tint, modifier = Modifier.size(27.dp))
+                Icon(Icons.Rounded.Mic, contentDescription = "Recognize song", tint = tint, modifier = Modifier.size(24.dp))
             }
         }
     }
@@ -736,77 +733,78 @@ private fun RowScope.SpotifyNavItem(
     }
 }
 
-/** Compact icon-only glass navigation capsule: selected icon sits in an accent circle. */
+/** Spotify-style glass navigation: icon over label, white when active, over a bottom gradient. */
 @Composable
-private fun GlassNavBar(current: Screen, onSelect: (Screen) -> Unit) {
-    val accent = MaterialTheme.colorScheme.primary
-    val onAccent = MaterialTheme.colorScheme.onPrimary
-    val shape = RoundedCornerShape(28.dp)
+private fun GlassNavBar(
+    current: Screen,
+    onSelect: (Screen) -> Unit,
+    onRecognize: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val background = MaterialTheme.colorScheme.background
     val tabs = listOf(
         Triple(Screen.Home, null, "Home"),
         Triple(Screen.Search, Icons.Default.Search, "Search"),
-        Triple(Screen.Library, Icons.Default.LibraryMusic, "Library"),
-        Triple(Screen.Settings, Icons.Default.Settings, "Settings")
+        Triple(Screen.Library, null, "Your Library"),
+        Triple(Screen.Settings, Icons.Default.Settings, "Settings"),
+        Triple(null, Icons.Rounded.Mic, "Recognize")
     )
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .glassSurface(shape, strong = true, radius = 28.dp)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.45f to background.copy(alpha = 0.86f),
+                    1f to background
+                )
+            )
+            .navigationBarsPadding()
     ) {
-        tabs.forEach { (screen, icon, label) ->
-            val selected = current == screen
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .clip(CircleShape)
-                    .clickable { onSelect(screen) },
-                contentAlignment = Alignment.Center
-            ) {
-                if (selected) {
-                    Box(
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    listOf(
-                                        accent.copy(alpha = 0.45f),
-                                        Color.Transparent
-                                    )
-                                )
-                            )
-                    )
-                }
-                Box(
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEach { (screen, icon, label) ->
+                val selected = screen != null && current == screen
+                val tint = if (selected) Color.White else Color.White.copy(alpha = 0.64f)
+                Column(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .then(
-                            if (selected) Modifier
-                                .background(accent)
-                                .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
-                            else Modifier
-                        ),
-                    contentAlignment = Alignment.Center
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { if (screen != null) onSelect(screen) else onRecognize() }
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    val iconTint = if (selected) onAccent else Color.White.copy(alpha = 0.86f)
-                    if (icon == null) {
-                        SpotifyHomeIcon(
+                    when {
+                        label == "Home" -> SpotifyHomeIcon(
                             modifier = Modifier.size(24.dp),
-                            tint = iconTint
+                            tint = tint
                         )
-                    } else {
-                        Icon(
+                        label == "Your Library" -> SpotifyLibraryIcon(
+                            modifier = Modifier.size(25.dp),
+                            tint = tint
+                        )
+                        icon != null -> Icon(
                             imageVector = icon,
                             contentDescription = label,
-                            tint = iconTint,
+                            tint = tint,
                             modifier = Modifier.size(24.dp)
                         )
                     }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = label,
+                        color = tint,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }

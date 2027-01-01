@@ -308,7 +308,7 @@ private fun SearchResults(
             if (ui.tracks.isNotEmpty()) {
                 item { SectionTitle("Songs") }
                 itemsIndexed(ui.tracks) { i, track ->
-                    TrackRow(track, index = i + 1, onClick = { onPlay(ui.tracks, i) })
+                    TrackRow(track, onClick = { onPlay(ui.tracks, i) }, flat = true)
                 }
             } else if (lead?.top == null) {
                 item { EmptyMessage("No results found") }
@@ -321,7 +321,7 @@ private fun SearchResults(
                 item { EmptyMessage("No ${vm.tab.label.lowercase()} found") }
             } else {
                 itemsIndexed(ui.tracks) { i, track ->
-                    TrackRow(track, index = i + 1, onClick = { onPlay(ui.tracks, i) })
+                    TrackRow(track, onClick = { onPlay(ui.tracks, i) }, flat = true)
                 }
             }
             if (ui.continuation != null) {

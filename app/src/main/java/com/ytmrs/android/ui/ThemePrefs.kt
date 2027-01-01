@@ -24,11 +24,14 @@ object ThemePrefs {
     private val REDUCE_TRANSPARENCY = booleanPreferencesKey("reduce_transparency")
     private val THEME_COLOR = longPreferencesKey("theme_color")
 
-    // Glass is disabled for now. The app always uses the Classic (release) theme.
-    fun styleFlow(context: Context): Flow<AppThemeStyle> = kotlinx.coroutines.flow.flowOf(AppThemeStyle.CLASSIC)
+    /** Saved theme style. Defaults to Classic. */
+    fun styleFlow(context: Context): Flow<AppThemeStyle> =
+        context.applicationContext.themeDataStore.data.map { prefs ->
+            AppThemeStyle.entries.firstOrNull { it.name == prefs[STYLE] } ?: AppThemeStyle.CLASSIC
+        }
 
     suspend fun setStyle(context: Context, style: AppThemeStyle) {
-        context.applicationContext.themeDataStore.edit { it[STYLE] = AppThemeStyle.CLASSIC.name }
+        context.applicationContext.themeDataStore.edit { it[STYLE] = style.name }
     }
 
     /** True by default: colors come from the current album art. */

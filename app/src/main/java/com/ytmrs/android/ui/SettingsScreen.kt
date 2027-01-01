@@ -840,7 +840,51 @@ private fun AppearanceSettingsPage(onBack: () -> Unit) {
     val showPanda by com.ytmrs.android.PandaPrefs.showFlow(context).collectAsState(initial = true)
     val companion by com.ytmrs.android.PandaPrefs.companionFlow(context).collectAsState(initial = "panda")
     val catColor by com.ytmrs.android.PandaPrefs.catColorFlow(context).collectAsState(initial = "orange")
+    val style by ThemePrefs.styleFlow(context).collectAsState(initial = AppThemeStyle.CLASSIC)
+    val reduceTransparency by ThemePrefs.reduceTransparencyFlow(context).collectAsState(initial = false)
+    val themeColor by ThemePrefs.themeColorFlow(context).collectAsState(initial = null)
     SettingsPage(title = "Appearance", onBack = onBack) {
+        SettingsGroup("Look") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                AppThemeStyle.entries.forEach { option ->
+                    ThemePreviewCard(
+                        style = option,
+                        selected = style == option,
+                        onClick = { scope.launch { ThemePrefs.setStyle(context, option) } },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            if (style == AppThemeStyle.GLASS) {
+                SwitchRow(
+                    title = "Reduce transparency",
+                    subtitle = "Use solid surfaces instead of blur.",
+                    checked = reduceTransparency,
+                    onChange = { on ->
+                        scope.launch { ThemePrefs.setReduceTransparency(context, on) }
+                    }
+                )
+            }
+            if (style == AppThemeStyle.GLASS) {
+                ThemeColorRow(
+                    selectedColor = themeColor,
+                    onSelectAlbum = {
+                        scope.launch {
+                            ThemePrefs.setThemeColor(context, null)
+                            ThemePrefs.setMatchColors(context, true)
+                        }
+                    },
+                    onSelectColor = { argb ->
+                        scope.launch { ThemePrefs.setThemeColor(context, argb) }
+                    }
+                )
+            }
+        }
         SettingsGroup("Background") {
             SwitchRow(
                 title = "Dynamic background",

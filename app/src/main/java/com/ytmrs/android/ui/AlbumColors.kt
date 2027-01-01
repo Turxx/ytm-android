@@ -188,7 +188,27 @@ object AlbumColorEngine {
             val hsl = FloatArray(3)
             ColorUtils.colorToHSL(s.rgb, hsl)
             hsl[1] >= 0.16f && hsl[2] >= 0.12f && hsl[2] <= 0.94f
-        } ?: return null
+        }
+        if (swatch == null) {
+            // Art with no strong colour (black and white): use a dark neutral
+            // tint from the art instead of the style default.
+            val neutral = palette.dominantSwatch ?: palette.mutedSwatch ?: return null
+            val hsl = FloatArray(3)
+            ColorUtils.colorToHSL(neutral.rgb, hsl)
+            val hue = hsl[0]
+            val sat = hsl[1].coerceIn(0f, 0.22f)
+            val accent = hslColor(hue, sat, 0.82f)
+            val soft = hslColor(hue, sat, 0.64f)
+            return AlbumColors(
+                accent = accent,
+                accentSoft = soft,
+                gradientTop = gradientColor(hue, sat, 0.36f),
+                gradientMid = gradientColor(hue, sat, 0.27f),
+                gradientBottom = gradientColor(hue, sat, 0.17f),
+                onAccent = readableOn(accent),
+                surfaceTint = soft
+            )
+        }
         val rgb = swatch.rgb
         val hsl = FloatArray(3)
         ColorUtils.colorToHSL(rgb, hsl)
